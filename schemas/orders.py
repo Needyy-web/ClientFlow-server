@@ -3,17 +3,20 @@
 from typing import Literal
 
 from pydantic import BaseModel
+from datetime import date
 
 
 class OrderCreate(BaseModel):
     client_company_id: int
     title: str
     description: str | None = None
-    status: str = "New"
-
+    status: Literal["New", "In Progress", "Completed", "Cancelled"] = "New"
+    due_date: date | None = None
+    assignee_id: int | None = None
 
 class OrderUpdate(BaseModel):
     title: str | None = None
     description: str | None = None
-    status: Literal["New", "In Progress", "Completed", "Cancelled"] | None = None
+    status: Literal["New", "In Progress", "Completed", "Cancelled"] | = "New"
     is_archived: bool | None = None
+

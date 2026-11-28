@@ -22,10 +22,15 @@ def get_orders(archived: bool = False, user=Depends(get_current_user)):
                      "orders.due_date, "
                      "orders.status, "
                      "orders.is_archived, "
-                     "orders.created_at "
+                     "orders.created_at, "
+                     "users.name AS assignee_name, "
+                     "client_companies.name AS client_company_name "
                      "FROM orders "
                      "JOIN client_companies "
                      "ON orders.client_company_id = client_companies.id "
+                     "LEFT JOIN users "
+                     "ON assignee_id = users.id "
+                     "AND users.organization_id = client_companies.organization_id "
                      "WHERE orders.is_archived = :archived "
                      "AND client_companies.organization_id = :organization_id "
                      "ORDER BY orders.created_at DESC, orders.id DESC;"
@@ -33,6 +38,7 @@ def get_orders(archived: bool = False, user=Depends(get_current_user)):
         result = connection.execute(query, {"archived": archived, "organization_id": user["organization_id"]})
         orders = result.mappings().all()
         return [dict(order) for order in orders]
+
 
 @router.get('/{order_id}')
 def get_order(order_id: int, user=Depends(get_current_user)):
@@ -59,6 +65,7 @@ def get_order(order_id: int, user=Depends(get_current_user)):
             raise HTTPException(status_code=404, detail="Order not found")
         return dict(order)
 
+
 @router.post('')
 def create_order(order: OrderCreate, user=Depends(get_current_user)):
     with engine.begin() as connection:
@@ -81,16 +88,32 @@ def create_order(order: OrderCreate, user=Depends(get_current_user)):
                 detail="Company not found"
             )
 
+        if order.assignee_id is not None:
+            check_assignee_query = text(
+                "SELECT users.id, users.organization_id "
+                "FROM users "
+                "WHERE users.id = :id "
+                "AND users.organization_id = :organization_id "
+            )
+            check_assignee_result = connection.execute(check_assignee_query, {
+                "id": order.assignee_id,
+                "organization_id": user["organization_id"]
+            })
+            check_assignee = check_assignee_result.mappings().one_or_none()
+            if check_assignee is None:
+                raise HTTPException(status_code=404, detail="Assignee not found")
+
         query = text(
-            "INSERT INTO orders (client_company_id, title, description, status) "
-            "VALUES (:client_company_id, :title, :description, :status) "
-            "RETURNING id, title, description, status"
+            "INSERT INTO orders (client_company_id, title, description, status, due_date, assignee_id) "
+            "VALUES (:client_company_id, :title, :description, :status, :due_date, :assignee_id) "
+            "RETURNING id, title, description, status, due_date, assignee_id "
         )
 
         result = connection.execute(query, order.model_dump())
         posted_order = result.mappings().one()
 
         return dict(posted_order)
+
 
 @router.patch('/{order_id}')
 def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_user)):
@@ -104,8 +127,8 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_use
             )
 
         if any(
-            field in data and data[field] is None
-            for field in ("title", "status", "is_archived")
+                field in data and data[field] is None
+                for field in ("title", "status", "is_archived")
         ):
             raise HTTPException(
                 status_code=422,
@@ -155,6 +178,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_use
             )
 
         return dict(patched_order)
+
 
 @router.delete('/{order_id}')
 def delete_order(order_id: int, user=Depends(get_current_user)):

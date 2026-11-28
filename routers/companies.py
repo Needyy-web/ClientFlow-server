@@ -14,7 +14,7 @@ router = APIRouter(prefix="/client_companies", tags=["client_companies"])
 def get_client_companies(user=Depends(get_current_user)):
     with engine.connect() as connection:
         query = text(
-            "SELECT id, organization_id, name FROM client_companies "
+            "SELECT id, organization_id, name, contact_name, email, phone, notes FROM client_companies "
             "WHERE organization_id = :organization_id "
         )
         result = connection.execute(query, {"organization_id": user["organization_id"]})
