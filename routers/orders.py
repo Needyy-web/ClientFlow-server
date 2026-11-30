@@ -52,12 +52,17 @@ def get_order(order_id: int, user=Depends(get_current_user)):
                      "orders.due_date, "
                      "orders.status, "
                      "orders.is_archived,"
-                     "orders.created_at "
+                     "orders.created_at,"
+                     "users.name AS assignee_name, "
+                     "client_companies.name AS client_company_name "
                      "FROM orders "
                      "JOIN client_companies "
                      "ON orders.client_company_id = client_companies.id "
+                     "LEFT JOIN users "
+                     "ON orders.assignee_id = users.id "
+                     "AND users.organization_id = client_companies.organization_id "
                      "WHERE orders.id = :id "
-                     "AND client_companies.organization_id = :organization_id"
+                     "AND client_companies.organization_id = :organization_id "
                      )
         result = connection.execute(query, {"id": order_id, "organization_id": user["organization_id"]})
         order = result.mappings().one_or_none()
