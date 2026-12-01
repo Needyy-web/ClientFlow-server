@@ -133,7 +133,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_use
 
         if any(
                 field in data and data[field] is None
-                for field in ("title", "status", "is_archived")
+                for field in ("title", "status", "is_archived", "client_company_id")
         ):
             raise HTTPException(
                 status_code=422,
@@ -141,7 +141,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_use
             )
 
         allowed_fields = {
-            "title", "description", "status", "is_archived", "due_date"
+            "title", "description", "status", "is_archived", "due_date", "client_company_id", "assignee_id"
         }
 
         if not data.keys() <= allowed_fields:
@@ -149,6 +149,44 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_use
                 status_code=400,
                 detail="Invalid fields"
             )
+
+        if "client_company_id" in data:
+            query = text(
+                "SELECT id "
+                "FROM client_companies "
+                "WHERE id = :client_company_id "
+                "AND organization_id = :organization_id "
+            )
+
+            result = connection.execute(query, {
+                "client_company_id": data["client_company_id"],
+                "organization_id": user["organization_id"]
+            })
+
+            company = result.mappings().one_or_none()
+
+            if company is None:
+                raise HTTPException(status_code=404, detail="Client Company not found")
+
+
+
+        if "assignee_id" in data and data["assignee_id"] is not None:
+            query = text(
+                "SELECT id "
+                "FROM users "
+                "WHERE id = :assignee_id "
+                "AND organization_id = :organization_id "
+            )
+
+            result = connection.execute(query, {
+                "id": data["assignee_id"],
+                "organization_id": user["organization_id"]
+            })
+
+            users = result.mappings().one_or_none()
+
+            if users is None:
+                raise HTTPException(status_code=404, detail="User not found")
 
         set_parts = []
 
@@ -165,7 +203,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_use
             "WHERE client_companies.id = orders.client_company_id "
             "AND client_companies.organization_id = :organization_id"
             ") "
-            "RETURNING id, title, description, status, is_archived"
+            "RETURNING id, title, description, status, is_archived, client_company_id, assignee_id, due_date"
         )
 
         result = connection.execute(query, {

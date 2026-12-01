@@ -19,4 +19,7 @@ class OrderUpdate(BaseModel):
     description: str | None = None
     status: Literal["New", "In Progress", "Completed", "Cancelled"] | None = None
     is_archived: bool | None = None
+    client_company_id: int | None = None
+    assignee_id: int | None = None
+    due_date: date | None = None
 
