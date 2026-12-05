@@ -18,7 +18,7 @@ from faker import Faker
 from sqlalchemy import text
 
 from database import engine
-
+from security import hash_token
 
 fake = Faker("ru_RU")
 fake.seed_instance(20261119)
@@ -34,19 +34,47 @@ ORGANIZATIONS = (
 )
 
 CLIENT_NAMES = (
-    "Аврора Ритейл", "Меридиан Девелопмент", "Лайм Маркет", "Северный Парк",
-    "Бриз Логистика", "Орион Образование", "Зенит Консалтинг", "Клевер Медиа",
-    "Горизонт Тур", "Альфа Интерьер", "Пульс Фитнес", "Сигма Сервис",
-    "Маяк Недвижимость", "Лотос Кафе", "Терра Эко", "Старт Академия",
-    "Форум Тех", "Призма Дизайн",
+    "Аврора Ритейл",
+    "Меридиан Девелопмент",
+    "Лайм Маркет",
+    "Северный Парк",
+    "Бриз Логистика",
+    "Орион Образование",
+    "Зенит Консалтинг",
+    "Клевер Медиа",
+    "Горизонт Тур",
+    "Альфа Интерьер",
+    "Пульс Фитнес",
+    "Сигма Сервис",
+    "Маяк Недвижимость",
+    "Лотос Кафе",
+    "Терра Эко",
+    "Старт Академия",
+    "Форум Тех",
+    "Призма Дизайн",
 )
 
 ORDER_TEMPLATES = (
-    ("Разработка корпоративного сайта", "Разработать адаптивные страницы, настроить форму заявки и подготовить сайт к публикации."),
-    ("Редизайн личного кабинета", "Обновить навигацию, переработать карточки и улучшить сценарии пользователя."),
-    ("Интеграция с CRM", "Подключить обмен заявками, добавить проверку данных и обработку ошибок API."),
-    ("Разработка каталога услуг", "Реализовать категории, фильтры и страницу услуги с подробным описанием."),
-    ("Оптимизация веб-приложения", "Уменьшить время загрузки, проверить мобильную версию и исправить найденные проблемы."),
+    (
+        "Разработка корпоративного сайта",
+        "Разработать адаптивные страницы, настроить форму заявки и подготовить сайт к публикации.",
+    ),
+    (
+        "Редизайн личного кабинета",
+        "Обновить навигацию, переработать карточки и улучшить сценарии пользователя.",
+    ),
+    (
+        "Интеграция с CRM",
+        "Подключить обмен заявками, добавить проверку данных и обработку ошибок API.",
+    ),
+    (
+        "Разработка каталога услуг",
+        "Реализовать категории, фильтры и страницу услуги с подробным описанием.",
+    ),
+    (
+        "Оптимизация веб-приложения",
+        "Уменьшить время загрузки, проверить мобильную версию и исправить найденные проблемы.",
+    ),
 )
 
 COMMENT_TEMPLATES = (
@@ -66,16 +94,45 @@ STORAGE_ROOT = Path(__file__).resolve().parent / "demo_storage"
 TABLE_COLUMNS = {
     "organizations": {"name"},
     "users": {"name", "email", "password_hash", "organization_id", "role"},
-    "client_companies": {"organization_id", "name", "contact_name", "email", "phone", "notes"},
-    "orders": {"client_company_id", "title", "description", "assignee_id", "due_date", "status", "created_at"},
+    "client_companies": {
+        "organization_id",
+        "name",
+        "contact_name",
+        "email",
+        "phone",
+        "notes",
+    },
+    "orders": {
+        "client_company_id",
+        "title",
+        "description",
+        "assignee_id",
+        "due_date",
+        "status",
+        "created_at",
+    },
     "comments": {"order_id", "user_id", "content", "created_at"},
-    "activities": {"order_id", "user_id", "action_type", "details", "created_at"},
-    "attachments": {"order_id", "file_name", "storage_key", "mime_type", "file_size"},
-    "invitations": {"organization_id", "email", "role", "token", "expires_at"},
+    "activities": {
+        "order_id",
+        "user_id",
+        "action_type",
+        "details",
+        "created_at",
+    },
+    "attachments": {
+        "order_id",
+        "file_name",
+        "storage_key",
+        "mime_type",
+        "file_size",
+    },
+    "invitations": {"organization_id", "email", "role", "token_hash", "expires_at"},
 }
 
 
-def get_or_create(connection, table: str, identity: dict, fields: dict, stats: Counter) -> int:
+def get_or_create(
+    connection, table: str, identity: dict, fields: dict, stats: Counter
+) -> int:
     """Return the existing database ID, or insert a row and return its new ID."""
     valid = TABLE_COLUMNS[table]
     if not identity or not set(identity | fields).issubset(valid):
@@ -102,7 +159,9 @@ def get_or_create(connection, table: str, identity: dict, fields: dict, stats: C
     return row_id
 
 
-def create_demo_attachment(index: int, company_name: str, order_title: str) -> tuple[str, str, int]:
+def create_demo_attachment(
+    index: int, company_name: str, order_title: str
+) -> tuple[str, str, int]:
     relative = Path("seed") / f"brief_{index:03d}.txt"
     path = STORAGE_ROOT / relative
     contents = (
@@ -129,23 +188,41 @@ def seed() -> Counter:
     # A single database transaction; PostgreSQL rolls back on SQL errors.
     with engine.begin() as connection:
         for org_index, org_name in enumerate(ORGANIZATIONS, start=1):
-            org_id = get_or_create(connection, "organizations", {"name": org_name}, {}, stats)
+            org_id = get_or_create(
+                connection,
+                "organizations",
+                {"name": org_name},
+                {},
+                stats,
+            )
             employee_ids: list[int] = []
 
             for member_index, role in enumerate(ROLES, start=1):
                 member_key = f"{org_index:02d}{member_index:02d}"
                 email = f"demo.user{member_key}@clientflow.test"
-                password_hash = bcrypt.hashpw(secrets.token_bytes(32), bcrypt.gensalt()).decode()
+                password_hash = bcrypt.hashpw(
+                    secrets.token_bytes(32), bcrypt.gensalt()
+                ).decode()
                 member_id = get_or_create(
-                    connection, "users", {"email": email},
-                    {"name": fake.name(), "password_hash": password_hash,
-                     "organization_id": org_id, "role": role}, stats,
+                    connection,
+                    "users",
+                    {"email": email},
+                    {
+                        "name": fake.name(),
+                        "password_hash": password_hash,
+                        "organization_id": org_id,
+                        "role": role,
+                    },
+                    stats,
                 )
                 actual_org = connection.execute(
-                    text("SELECT organization_id FROM users WHERE id = :id"), {"id": member_id}
+                    text("SELECT organization_id FROM users WHERE id = :id"),
+                    {"id": member_id},
                 ).scalar_one()
                 if actual_org != org_id:
-                    raise RuntimeError(f"Demo email already belongs to another organization: {email}")
+                    raise RuntimeError(
+                        f"Demo email already belongs to another organization: {email}"
+                    )
                 employee_ids.append(member_id)
 
             for company_position in range(6):
@@ -153,12 +230,16 @@ def seed() -> Counter:
                 base_name = CLIENT_NAMES[global_client_index - 1]
                 company_name = f"{base_name} (демо)"
                 company_id = get_or_create(
-                    connection, "client_companies",
+                    connection,
+                    "client_companies",
                     {"organization_id": org_id, "name": company_name},
-                    {"contact_name": fake.name(),
-                     "email": f"contact{global_client_index:02d}@clientflow.test",
-                     "phone": f"+7 900 000 {global_client_index:02d} 00",
-                     "notes": "Демонстрационная компания: контакты вымышлены."}, stats,
+                    {
+                        "contact_name": fake.name(),
+                        "email": f"contact{global_client_index:02d}@clientflow.test",
+                        "phone": f"+7 900 000 {global_client_index:02d} 00",
+                        "notes": "Демонстрационная компания: контакты вымышлены.",
+                    },
+                    stats,
                 )
 
                 for template_index, (topic, description) in enumerate(ORDER_TEMPLATES):
@@ -168,23 +249,49 @@ def seed() -> Counter:
                     created_at = now - timedelta(days=82 - ((order_index * 7) % 70))
                     due_date = (now + timedelta(days=7 + order_index % 45)).date()
                     if status in ("Completed", "Cancelled"):
-                        due_date = (now - timedelta(days=order_index % 30 + 1)).date()
-                    assignee = None if template_index == 0 else employee_ids[(order_index + 1) % len(employee_ids)]
+                        due_date = (
+                            now - timedelta(days=order_index % 30 + 1)
+                        ).date()
+                    assignee = (
+                        None
+                        if template_index == 0
+                        else employee_ids[(order_index + 1) % len(employee_ids)]
+                    )
 
                     order_id = get_or_create(
-                        connection, "orders", {"client_company_id": company_id, "title": title},
-                        {"description": description, "assignee_id": assignee,
-                         "due_date": due_date, "status": status,
-                         "created_at": created_at}, stats,
+                        connection,
+                        "orders",
+                        {"client_company_id": company_id, "title": title},
+                        {
+                            "description": description,
+                            "assignee_id": assignee,
+                            "due_date": due_date,
+                            "status": status,
+                            "created_at": created_at,
+                        },
+                        stats,
                     )
 
                     for comment_index in range(2):
-                        author_id = employee_ids[(order_index + comment_index) % len(employee_ids)]
-                        content = COMMENT_TEMPLATES[(order_index + comment_index * 3) % len(COMMENT_TEMPLATES)]
+                        author_id = employee_ids[
+                            (order_index + comment_index) % len(employee_ids)
+                        ]
+                        content = COMMENT_TEMPLATES[
+                            (order_index + comment_index * 3) % len(COMMENT_TEMPLATES)
+                        ]
                         get_or_create(
-                            connection, "comments",
-                            {"order_id": order_id, "user_id": author_id, "content": content},
-                            {"created_at": created_at + timedelta(days=comment_index + 1)}, stats,
+                            connection,
+                            "comments",
+                            {
+                                "order_id": order_id,
+                                "user_id": author_id,
+                                "content": content,
+                            },
+                            {
+                                "created_at": created_at
+                                + timedelta(days=comment_index + 1)
+                            },
+                            stats,
                         )
 
                     activity_types = ["order_created"]
@@ -192,31 +299,62 @@ def seed() -> Counter:
                         activity_types.append("status_changed")
                     for activity_type in activity_types:
                         details = json.dumps(
-                            {"source": "demo_seed", "event": activity_type,
-                             "order_number": order_index, "status": status},
-                            ensure_ascii=False, sort_keys=True,
+                            {
+                                "source": "demo_seed",
+                                "event": activity_type,
+                                "order_number": order_index,
+                                "status": status,
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
                         )
                         get_or_create(
-                            connection, "activities",
-                            {"order_id": order_id, "action_type": activity_type, "details": details},
-                            {"user_id": employee_ids[0], "created_at": created_at + timedelta(hours=2)},
+                            connection,
+                            "activities",
+                            {
+                                "order_id": order_id,
+                                "action_type": activity_type,
+                                "details": details,
+                            },
+                            {
+                                "user_id": employee_ids[0],
+                                "created_at": created_at + timedelta(hours=2),
+                            },
                             stats,
                         )
 
                     if order_index % 10 == 0:
-                        storage_key, filename, size = create_demo_attachment(order_index, company_name, title)
+                        storage_key, filename, size = create_demo_attachment(
+                            order_index, company_name, title
+                        )
                         get_or_create(
-                            connection, "attachments", {"storage_key": storage_key},
-                            {"order_id": order_id, "file_name": filename,
-                             "mime_type": "text/plain", "file_size": size}, stats,
+                            connection,
+                            "attachments",
+                            {"storage_key": storage_key},
+                            {
+                                "order_id": order_id,
+                                "file_name": filename,
+                                "mime_type": "text/plain",
+                                "file_size": size,
+                            },
+                            stats,
                         )
 
-            for invitation_number, role in enumerate(("Admin", "Employee"), start=1):
-                email = f"demo.invite{org_index:02d}{invitation_number:02d}@clientflow.test"
+            for invitation_number in range(1, 3):
+                email = (
+                    f"demo.invite{org_index:02d}{invitation_number:02d}"
+                    "@clientflow.test"
+                )
                 get_or_create(
-                    connection, "invitations", {"organization_id": org_id, "email": email},
-                    {"role": role, "token": secrets.token_urlsafe(32),
-                     "expires_at": now + timedelta(days=14)}, stats,
+                    connection,
+                    "invitations",
+                    {"organization_id": org_id, "email": email},
+                    {
+                        "role": "Employee",
+                        "token_hash": hash_token(secrets.token_urlsafe(32)),
+                        "expires_at": now + timedelta(days=14),
+                    },
+                    stats,
                 )
     return stats
 
@@ -226,5 +364,8 @@ if __name__ == "__main__":
     print("Development only. Existing database records will be preserved.")
     results = seed()
     for table in TABLE_COLUMNS:
-        print(f"{table:18} added={results[f'{table}: added']:3} existing={results[f'{table}: existing']:3}")
+        print(
+            f"{table:18} added={results[f'{table}: added']:3} "
+            f"existing={results[f'{table}: existing']:3}"
+        )
     print("Done. Example files are in demo_storage/seed/.")

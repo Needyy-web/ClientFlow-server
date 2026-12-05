@@ -1,18 +1,17 @@
-"""Session token """
+"""Session token"""
 
-from fastapi import Cookie, HTTPException, Depends
+from fastapi import Cookie, Depends, HTTPException
 from sqlalchemy import text
+
 from database import engine
-import hashlib
+from security import hash_token
 
 
 def get_current_user(session_token: str | None = Cookie(default=None)):
     if not session_token:
-        raise HTTPException(
-            status_code=401,
-            detail="Not authenticated"
-        )
-    token_hash = hashlib.sha256(session_token.encode("utf-8")).hexdigest()
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    token_hash = hash_token(session_token)
 
     with engine.begin() as connection:
         query = text(
@@ -29,10 +28,12 @@ def get_current_user(session_token: str | None = Cookie(default=None)):
             raise HTTPException(status_code=401, detail="Invalid token")
         return dict(token_user)
 
+
 def require_admin(user=Depends(get_current_user)):
     if user["role"] not in ("Owner", "Admin"):
         raise HTTPException(status_code=403, detail="Not allowed")
     return user
+
 
 def require_owner(user=Depends(get_current_user)):
     if user["role"] != "Owner":

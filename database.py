@@ -1,6 +1,7 @@
-from sqlalchemy import create_engine, text
 import os
+
 from dotenv import load_dotenv
+from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 
 load_dotenv()
@@ -17,8 +18,7 @@ database_url = URL.create(
     password=password,
     host=host,
     port=int(port),
-    database=name
+    database=name,
 )
 
 engine = create_engine(database_url)
-
