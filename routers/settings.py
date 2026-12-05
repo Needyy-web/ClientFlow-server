@@ -1,0 +1,70 @@
+"""Account and organization settings summary."""
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import text
+
+from database import engine
+from dependencies import get_current_user
+
+router = APIRouter(prefix="/settings", tags=["Settings"])
+
+
+@router.get("")
+def get_settings(user=Depends(get_current_user)):
+    with engine.connect() as connection:
+        profile = connection.execute(
+            text(
+                "SELECT users.id, users.name, users.email, users.role, "
+                "users.organization_id, users.email_verified_at, users.created_at, "
+                "users.avatar_updated_at, "
+                "(users.avatar_data IS NOT NULL) AS has_avatar, "
+                "organizations.name AS organization_name, "
+                "organizations.created_at AS organization_created_at, "
+                "organizations.deletion_requested_at "
+                "FROM users "
+                "LEFT JOIN organizations ON organizations.id = users.organization_id "
+                "WHERE users.id = :user_id"
+            ),
+            {"user_id": user["id"]},
+        ).mappings().one()
+
+        organization = None
+        counts = None
+        if profile["organization_id"] is not None:
+            organization = {
+                "id": profile["organization_id"],
+                "name": profile["organization_name"],
+                "created_at": profile["organization_created_at"],
+                "deletion_requested_at": profile["deletion_requested_at"],
+            }
+            counts = dict(
+                connection.execute(
+                    text(
+                        "SELECT "
+                        "(SELECT COUNT(*) FROM client_companies "
+                        " WHERE organization_id = :organization_id) AS clients, "
+                        "(SELECT COUNT(*) FROM orders o "
+                        " JOIN client_companies c ON c.id = o.client_company_id "
+                        " WHERE c.organization_id = :organization_id) AS orders, "
+                        "(SELECT COUNT(*) FROM users "
+                        " WHERE organization_id = :organization_id) AS employees"
+                    ),
+                    {"organization_id": profile["organization_id"]},
+                ).mappings().one()
+            )
+
+    return {
+        "user": {
+            "id": profile["id"],
+            "name": profile["name"],
+            "email": profile["email"],
+            "role": profile["role"],
+            "organization_id": profile["organization_id"],
+            "email_verified_at": profile["email_verified_at"],
+            "created_at": profile["created_at"],
+            "has_avatar": profile["has_avatar"],
+            "avatar_updated_at": profile["avatar_updated_at"],
+        },
+        "organization": organization,
+        "counts": counts,
+    }

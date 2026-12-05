@@ -7,3 +7,5 @@ python-dotenv
 Faker
 bcrypt
 email-validator
+Pillow
+python-multipart
