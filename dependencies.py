@@ -17,7 +17,8 @@ def get_current_user(session_token: str | None = Cookie(default=None)):
         query = text(
             "SELECT users.id, users.name, users.organization_id, users.role, "
             "users.email, users.email_verified_at, users.created_at, "
-            "users.avatar_updated_at, "
+            "users.avatar_updated_at, users.theme, users.language, "
+            "users.date_format, "
             "(users.avatar_data IS NOT NULL) AS has_avatar, "
             "organizations.name AS organization_name, "
             "organizations.deletion_requested_at "

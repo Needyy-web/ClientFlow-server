@@ -13,6 +13,7 @@ from routers.dashboard import router as dashboard_router
 from routers.invitations import router as invitations_router
 from routers.orders import router as orders_router
 from routers.organizations import router as organizations_router
+from routers.preferences import router as preferences_router
 from routers.profile import router as profile_router
 from routers.settings import router as settings_router
 from routers.users import router as users_router
@@ -120,5 +121,6 @@ app.include_router(organizations_router)
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(profile_router)
+app.include_router(preferences_router)
 app.include_router(settings_router)
 app.include_router(invitations_router)
