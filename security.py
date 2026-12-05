@@ -10,7 +10,18 @@ from fastapi import Request, Response
 from sqlalchemy import text
 
 SESSION_COOKIE_NAME = "session_token"
-SESSION_TTL = timedelta(days=30)
+
+
+def _session_ttl() -> timedelta:
+    raw = os.getenv("SESSION_TTL_DAYS", "7").strip()
+    try:
+        days = int(raw)
+    except ValueError:
+        days = 7
+    return timedelta(days=max(1, min(days, 30)))
+
+
+SESSION_TTL = _session_ttl()
 
 # A real bcrypt hash is checked even for unknown emails so response timing does
 # not reveal whether an account exists.
