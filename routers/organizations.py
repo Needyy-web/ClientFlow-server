@@ -1,30 +1,71 @@
 """Organizations endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from database import engine
-from dependencies import get_current_user, require_admin, require_owner
-from rate_limit import client_ip, enforce
-from schemas.organizations import (
-    OrganizationCreate,
-    OrganizationRegister,
-    OrganizationUpdate,
-)
-from security import hash_password
+from dependencies import get_current_user, require_organization, require_owner
+from schemas.organizations import OrganizationCreate, OrganizationUpdate
 
 router = APIRouter(prefix="/organizations", tags=["Organizations"])
 
-REGISTER_LIMIT = 20
-REGISTER_WINDOW = 3600
+
+@router.post("", status_code=201)
+def create_organization(
+    organization: OrganizationCreate,
+    user=Depends(get_current_user),
+):
+    if user["email_verified_at"] is None:
+        raise HTTPException(status_code=403, detail="Email is not verified")
+
+    with engine.begin() as connection:
+        locked = connection.execute(
+            text(
+                "SELECT id, organization_id FROM users "
+                "WHERE id = :user_id FOR UPDATE"
+            ),
+            {"user_id": user["id"]},
+        ).mappings().one_or_none()
+
+        if locked is None:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+
+        if locked["organization_id"] is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="User already belongs to an organization",
+            )
+
+        result = connection.execute(
+            text(
+                "INSERT INTO organizations (name) "
+                "VALUES (:name) RETURNING id, name, created_at"
+            ),
+            {"name": organization.name.strip()},
+        )
+        created = result.mappings().one()
+
+        connection.execute(
+            text(
+                "UPDATE users SET organization_id = :organization_id, role = 'Owner' "
+                "WHERE id = :user_id AND organization_id IS NULL"
+            ),
+            {
+                "organization_id": created["id"],
+                "user_id": locked["id"],
+            },
+        )
+
+    return dict(created)
 
 
 @router.get("")
-def get_organizations(user=Depends(get_current_user)):
+def get_organizations(user=Depends(require_organization)):
     with engine.connect() as connection:
         query = text(
-            "SELECT organizations.id, organizations.name, organizations.created_at FROM organizations "
+            "SELECT organizations.id, organizations.name, organizations.created_at, "
+            "organizations.deletion_requested_at FROM organizations "
             "WHERE id = :organization_id "
         )
         result = connection.execute(
@@ -42,7 +83,7 @@ def get_organizations(user=Depends(get_current_user)):
 def patched_organization(
     organization_id: int,
     organization: OrganizationUpdate,
-    user=Depends(require_admin),
+    user=Depends(require_owner),
 ):
     with engine.begin() as connection:
         query = text(
@@ -55,7 +96,7 @@ def patched_organization(
         result = connection.execute(
             query,
             {
-                "name": organization.name,
+                "name": organization.name.strip(),
                 "id": organization_id,
                 "organization_id": user["organization_id"],
             },
@@ -115,66 +156,3 @@ def delete_organization(organization_id: int, user=Depends(require_owner)):
                 detail="Organization not deleted.",
             )
         return dict(deleted_organization)
-
-
-@router.post("/register")
-def register_organization(
-    organization: OrganizationRegister,
-    request: Request,
-):
-    enforce(
-        f"register:ip:{client_ip(request)}",
-        limit=REGISTER_LIMIT,
-        window_seconds=REGISTER_WINDOW,
-    )
-    email = str(organization.email).strip().lower()
-
-    try:
-        with engine.begin() as connection:
-            query = text(
-                "SELECT EXISTS "
-                "(SELECT 1 "
-                "FROM users "
-                "WHERE LOWER(email) = LOWER(:email)"
-                ") AS email_exists "
-            )
-            result = connection.execute(query, {"email": email})
-            is_email_exists = result.scalar_one()
-            if is_email_exists:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Email already registered",
-                )
-
-            insert_organization = text(
-                "INSERT INTO organizations (name) "
-                "VALUES (:name) "
-                "RETURNING id"
-            )
-            result = connection.execute(
-                insert_organization,
-                {"name": organization.organization_name},
-            )
-            organization_id = result.scalar_one()
-
-            hashed_password = hash_password(organization.password)
-            insert_owner = text(
-                "INSERT INTO users (name, email, password_hash, organization_id, role) "
-                "VALUES (:name, :email, :password_hash, :organization_id, :role) "
-                "RETURNING id, email, organization_id, role"
-            )
-            result = connection.execute(
-                insert_owner,
-                {
-                    "name": organization.owner_name,
-                    "email": email,
-                    "password_hash": hashed_password,
-                    "organization_id": organization_id,
-                    "role": "Owner",
-                },
-            )
-            created_owner = result.mappings().one()
-    except IntegrityError:
-        raise HTTPException(status_code=409, detail="Email already registered")
-
-    return dict(created_owner)

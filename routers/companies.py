@@ -4,14 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 
 from database import engine
-from dependencies import get_current_user
+from dependencies import require_organization
 from schemas.companies import ClientCompanyCreate, ClientCompanyUpdate
 
 router = APIRouter(prefix="/client_companies", tags=["client_companies"])
 
 
 @router.get("")
-def get_client_companies(user=Depends(get_current_user)):
+def get_client_companies(user=Depends(require_organization)):
     with engine.connect() as connection:
         query = text(
             "SELECT id, organization_id, name, contact_name, email, phone, notes FROM client_companies "
@@ -29,7 +29,7 @@ def get_client_companies(user=Depends(get_current_user)):
 @router.post("")
 def create_client_companies(
     client_company: ClientCompanyCreate,
-    user=Depends(get_current_user),
+    user=Depends(require_organization),
 ):
     with engine.begin() as connection:
         query = text(
@@ -49,7 +49,7 @@ def create_client_companies(
 def patch_client_company(
     company_id: int,
     client_company_name: ClientCompanyUpdate,
-    user=Depends(get_current_user),
+    user=Depends(require_organization),
 ):
     with engine.begin() as connection:
         query = text(
@@ -74,7 +74,7 @@ def patch_client_company(
 
 
 @router.delete("/{company_id}")
-def delete_client_company(company_id: int, user=Depends(get_current_user)):
+def delete_client_company(company_id: int, user=Depends(require_organization)):
     with engine.begin() as connection:
         query = text(
             "DELETE FROM client_companies "

@@ -4,14 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 
 from database import engine
-from dependencies import get_current_user, require_admin
+from dependencies import require_admin, require_organization
 from schemas.users import UserRoleUpdate
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
 
 @router.get("")
-def get_users(user=Depends(get_current_user)):
+def get_users(user=Depends(require_organization)):
     with engine.connect() as connection:
         query = text(
             "SELECT id, name, email, role "

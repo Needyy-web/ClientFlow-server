@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from routers.auth import router as auth_router
 from routers.companies import router as companies_router
+from routers.dashboard import router as dashboard_router
 from routers.invitations import router as invitations_router
 from routers.orders import router as orders_router
 from routers.organizations import router as organizations_router
@@ -112,6 +113,7 @@ def read_root():
 
 app.include_router(orders_router)
 app.include_router(companies_router)
+app.include_router(dashboard_router)
 app.include_router(organizations_router)
 app.include_router(auth_router)
 app.include_router(users_router)

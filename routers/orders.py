@@ -4,14 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 
 from database import engine
-from dependencies import get_current_user
+from dependencies import require_organization
 from schemas.orders import OrderCreate, OrderUpdate
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
 
 @router.get("")
-def get_orders(archived: bool = False, user=Depends(get_current_user)):
+def get_orders(archived: bool = False, user=Depends(require_organization)):
     with engine.connect() as connection:
         query = text(
             "SELECT "
@@ -45,7 +45,7 @@ def get_orders(archived: bool = False, user=Depends(get_current_user)):
 
 
 @router.get("/{order_id}")
-def get_order(order_id: int, user=Depends(get_current_user)):
+def get_order(order_id: int, user=Depends(require_organization)):
     with engine.connect() as connection:
         query = text(
             "SELECT "
@@ -80,7 +80,7 @@ def get_order(order_id: int, user=Depends(get_current_user)):
 
 
 @router.post("")
-def create_order(order: OrderCreate, user=Depends(get_current_user)):
+def create_order(order: OrderCreate, user=Depends(require_organization)):
     with engine.begin() as connection:
         check_query = text(
             "SELECT id FROM client_companies "
@@ -132,7 +132,7 @@ def create_order(order: OrderCreate, user=Depends(get_current_user)):
 
 
 @router.patch("/{order_id}")
-def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_user)):
+def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organization)):
     with engine.begin() as connection:
         data = update.model_dump(exclude_unset=True)
 
@@ -242,7 +242,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(get_current_use
 
 
 @router.delete("/{order_id}")
-def delete_order(order_id: int, user=Depends(get_current_user)):
+def delete_order(order_id: int, user=Depends(require_organization)):
     with engine.begin() as connection:
         query = text(
             "DELETE FROM orders "
