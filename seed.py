@@ -93,7 +93,14 @@ STORAGE_ROOT = Path(__file__).resolve().parent / "demo_storage"
 # SQL identifiers are taken only from these constants, never external input.
 TABLE_COLUMNS = {
     "organizations": {"name"},
-    "users": {"name", "email", "password_hash", "organization_id", "role"},
+    "users": {
+        "name",
+        "email",
+        "password_hash",
+        "organization_id",
+        "role",
+        "email_verified_at",
+    },
     "client_companies": {
         "organization_id",
         "name",
@@ -212,6 +219,7 @@ def seed() -> Counter:
                         "password_hash": password_hash,
                         "organization_id": org_id,
                         "role": role,
+                        "email_verified_at": datetime.now(),
                     },
                     stats,
                 )

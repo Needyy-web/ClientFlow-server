@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from database import engine
-from dependencies import require_admin
+from dependencies import get_current_user, require_admin
 from rate_limit import client_ip, enforce
 from schemas.invitations import InvitationAccept, InvitationCreate
 from security import (
@@ -184,6 +184,96 @@ def get_invitation(token: str, request: Request):
         return dict(invitation)
 
 
+@router.post("/{token}/join")
+def join_invitation_with_existing_account(
+    token: str,
+    user=Depends(get_current_user),
+):
+    """Join an organization from an existing, verified account."""
+
+    enforce(
+        f"invitation:join:{user['id']}",
+        limit=ACCEPT_IP_LIMIT,
+        window_seconds=ACCEPT_IP_WINDOW,
+    )
+    token_hash = hash_token(token)
+
+    with engine.begin() as connection:
+        invitation = connection.execute(
+            text(
+                "SELECT id, organization_id, email "
+                "FROM invitations "
+                "WHERE token_hash = :token_hash "
+                "AND revoked_at IS NULL "
+                "AND expires_at > NOW() "
+                "FOR UPDATE"
+            ),
+            {"token_hash": token_hash},
+        ).mappings().one_or_none()
+
+        if invitation is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Invitation not found or expired",
+            )
+
+        locked_user = connection.execute(
+            text(
+                "SELECT id, email, organization_id, email_verified_at "
+                "FROM users WHERE id = :user_id FOR UPDATE"
+            ),
+            {"user_id": user["id"]},
+        ).mappings().one_or_none()
+
+        if locked_user is None:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+
+        if locked_user["organization_id"] is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="User already belongs to an organization",
+            )
+
+        if locked_user["email_verified_at"] is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Email is not verified",
+            )
+
+        if locked_user["email"].strip().lower() != invitation["email"].strip().lower():
+            raise HTTPException(
+                status_code=403,
+                detail="Invitation email does not match the account",
+            )
+
+        connection.execute(
+            text(
+                "UPDATE users "
+                "SET organization_id = :organization_id, role = 'Employee' "
+                "WHERE id = :user_id"
+            ),
+            {
+                "organization_id": invitation["organization_id"],
+                "user_id": locked_user["id"],
+            },
+        )
+        connection.execute(
+            text("DELETE FROM invitations WHERE id = :id"),
+            {"id": invitation["id"]},
+        )
+
+        organization_name = connection.execute(
+            text("SELECT name FROM organizations WHERE id = :id"),
+            {"id": invitation["organization_id"]},
+        ).scalar_one()
+
+    return {
+        "message": "Joined organization",
+        "organization_id": invitation["organization_id"],
+        "organization_name": organization_name,
+    }
+
+
 @router.post("/{token}/accept")
 def accept_invitation(
     token: str,
@@ -236,8 +326,8 @@ def accept_invitation(
 
             insert_user = text(
                 "INSERT INTO users "
-                "(name, email, password_hash, organization_id, role) "
-                "VALUES (:name, :email, :password_hash, :organization_id, 'Employee') "
+                "(name, email, password_hash, organization_id, role, email_verified_at) "
+                "VALUES (:name, :email, :password_hash, :organization_id, 'Employee', NOW()) "
                 "RETURNING id, name, email, role"
             )
             result = connection.execute(
