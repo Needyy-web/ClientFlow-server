@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from database import engine
 from dependencies import require_organization
+from notifications_service import deliver_notification_email, queue_order_assigned
 from schemas.orders import OrderCreate, OrderUpdate
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -81,6 +82,8 @@ def get_order(order_id: int, user=Depends(require_organization)):
 
 @router.post("")
 def create_order(order: OrderCreate, user=Depends(require_organization)):
+    pending_email = None
+
     with engine.begin() as connection:
         check_query = text(
             "SELECT id FROM client_companies "
@@ -128,11 +131,28 @@ def create_order(order: OrderCreate, user=Depends(require_organization)):
         result = connection.execute(query, order.model_dump())
         posted_order = result.mappings().one()
 
-        return dict(posted_order)
+        if (
+            posted_order["assignee_id"] is not None
+            and posted_order["assignee_id"] != user["id"]
+        ):
+            pending_email = queue_order_assigned(
+                connection,
+                assignee_id=posted_order["assignee_id"],
+                organization_id=user["organization_id"],
+                order_id=posted_order["id"],
+                order_title=posted_order["title"],
+            )
+
+        created_order = dict(posted_order)
+
+    deliver_notification_email(pending_email)
+    return created_order
 
 
 @router.patch("/{order_id}")
 def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organization)):
+    pending_email = None
+
     with engine.begin() as connection:
         data = update.model_dump(exclude_unset=True)
 
@@ -196,7 +216,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organiz
             result = connection.execute(
                 query,
                 {
-                    "id": data["assignee_id"],
+                    "assignee_id": data["assignee_id"],
                     "organization_id": user["organization_id"],
                 },
             )
@@ -205,6 +225,24 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organiz
 
             if users is None:
                 raise HTTPException(status_code=404, detail="User not found")
+
+        previous_assignee = None
+        if "assignee_id" in data:
+            previous_assignee = connection.execute(
+                text(
+                    "SELECT orders.assignee_id FROM orders "
+                    "WHERE orders.id = :id "
+                    "AND EXISTS ("
+                    "SELECT 1 FROM client_companies "
+                    "WHERE client_companies.id = orders.client_company_id "
+                    "AND client_companies.organization_id = :organization_id"
+                    ")"
+                ),
+                {
+                    "id": order_id,
+                    "organization_id": user["organization_id"],
+                },
+            ).scalar_one_or_none()
 
         set_parts = []
 
@@ -238,7 +276,24 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organiz
         if patched_order is None:
             raise HTTPException(status_code=404, detail="Order not found")
 
-        return dict(patched_order)
+        if (
+            "assignee_id" in data
+            and patched_order["assignee_id"] is not None
+            and patched_order["assignee_id"] != previous_assignee
+            and patched_order["assignee_id"] != user["id"]
+        ):
+            pending_email = queue_order_assigned(
+                connection,
+                assignee_id=patched_order["assignee_id"],
+                organization_id=user["organization_id"],
+                order_id=patched_order["id"],
+                order_title=patched_order["title"],
+            )
+
+        updated_order = dict(patched_order)
+
+    deliver_notification_email(pending_email)
+    return updated_order
 
 
 @router.delete("/{order_id}")

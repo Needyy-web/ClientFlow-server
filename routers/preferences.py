@@ -13,8 +13,12 @@ COLUMN_BY_FIELD = {
     "theme": "theme",
     "language": "language",
     "date_format": "date_format",
+    "notify_email": "notify_email",
+    "notify_in_app": "notify_in_app",
 }
-PREFERENCE_COLUMNS = "theme, language, date_format"
+PREFERENCE_COLUMNS = (
+    "theme, language, date_format, notify_email, notify_in_app"
+)
 
 
 @router.get("")

@@ -1,22 +1,31 @@
 """FastAPI application entry point."""
 
+import asyncio
 import logging
 import os
 import re
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from organization_cleanup import (
+    CLEANUP_INTERVAL_SECONDS,
+    purge_expired_organizations,
+)
 from routers.auth import router as auth_router
 from routers.companies import router as companies_router
 from routers.dashboard import router as dashboard_router
 from routers.invitations import router as invitations_router
+from routers.notifications import router as notifications_router
 from routers.orders import router as orders_router
 from routers.organizations import router as organizations_router
 from routers.preferences import router as preferences_router
 from routers.profile import router as profile_router
 from routers.settings import router as settings_router
 from routers.users import router as users_router
+
+logger = logging.getLogger(__name__)
 
 DOCS_ENABLED = os.getenv("ENABLE_API_DOCS", "false").strip().lower() in {
     "1",
@@ -25,10 +34,37 @@ DOCS_ENABLED = os.getenv("ENABLE_API_DOCS", "false").strip().lower() in {
     "on",
 }
 
+async def _cleanup_loop() -> None:
+    while True:
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+        try:
+            await asyncio.to_thread(purge_expired_organizations)
+        except Exception:
+            logger.exception("Scheduled organization cleanup failed")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Remove overdue workspaces as soon as the API starts, then every 6 hours.
+    try:
+        await asyncio.to_thread(purge_expired_organizations)
+    except Exception:
+        logger.exception("Startup organization cleanup failed")
+
+    cleanup_task = asyncio.create_task(_cleanup_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
+
+
 app = FastAPI(
     docs_url="/docs" if DOCS_ENABLED else None,
     redoc_url="/redoc" if DOCS_ENABLED else None,
     openapi_url="/openapi.json" if DOCS_ENABLED else None,
+    lifespan=lifespan,
 )
 
 origins = [
@@ -119,8 +155,11 @@ app.include_router(companies_router)
 app.include_router(dashboard_router)
 app.include_router(organizations_router)
 app.include_router(auth_router)
-app.include_router(users_router)
+# Register /users/me before /users/{user_id}; otherwise DELETE /users/me is
+# captured by the role-management route.
 app.include_router(profile_router)
+app.include_router(users_router)
 app.include_router(preferences_router)
 app.include_router(settings_router)
 app.include_router(invitations_router)
+app.include_router(notifications_router)

@@ -51,6 +51,18 @@ class PasswordResetConfirm(BaseModel):
         return value
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def password_must_fit_bcrypt(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 bytes")
+        return value
+
+
 class EmailChangeRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_email: EmailStr

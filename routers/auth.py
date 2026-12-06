@@ -8,10 +8,20 @@ from sqlalchemy.exc import IntegrityError
 
 from database import engine
 from dependencies import get_current_user
+from emails import (
+    email_change_email,
+    password_reset_email,
+    verification_email,
+)
 from mailer import MailDeliveryError, send_email
 from rate_limit import client_ip, enforce, limiter
 from schemas.auth import (
+    EmailChangeConfirm,
+    EmailChangeRequest,
     LoginRequest,
+    PasswordChange,
+    PasswordResetConfirm,
+    PasswordResetRequest,
     RegisterConfirm,
     RegisterRequest,
     RegisterResend,
@@ -26,7 +36,7 @@ from security import (
     set_session_cookie,
     verify_password,
 )
-from tokens import consume_token, frontend_url, issue_token
+from tokens import consume_token, issue_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -36,23 +46,28 @@ LOGIN_EMAIL_LIMIT = 10
 LOGIN_EMAIL_WINDOW = 300
 REGISTER_IP_LIMIT = 20
 REGISTER_IP_WINDOW = 3600
+RESET_IP_LIMIT = 20
+RESET_IP_WINDOW = 3600
+RESET_EMAIL_LIMIT = 5
+RESET_EMAIL_WINDOW = 900
+SENSITIVE_ACCOUNT_LIMIT = 10
+SENSITIVE_ACCOUNT_WINDOW = 900
 
 
 def login_attempt_key(email: str) -> str:
     return f"login:email:{email}"
 
 
-def _send_verification_email(email: str, token: str) -> None:
-    link = frontend_url(f"/verify-email/{token}")
+def _send_verification_email(
+    email: str,
+    token: str,
+    language: str = "ru",
+) -> None:
+    content = verification_email(token, language)
     send_email(
         to=email,
-        subject="Подтверждение почты в ClientFlow",
-        text=(
-            "Здравствуйте!\n\n"
-            "Подтвердите адрес почты, чтобы завершить регистрацию в ClientFlow:\n"
-            f"{link}\n\n"
-            "Ссылка действует 24 часа. Если вы не регистрировались, проигнорируйте письмо."
-        ),
+        subject=content.subject,
+        text=content.text,
     )
 
 
@@ -140,16 +155,18 @@ def resend_verification(
     email = str(request.email).strip().lower()
     token: str | None = None
 
+    language = "ru"
     with engine.begin() as connection:
         existing = connection.execute(
             text(
-                "SELECT id FROM users "
+                "SELECT id, language FROM users "
                 "WHERE LOWER(email) = LOWER(:email) "
                 "AND email_verified_at IS NULL"
             ),
             {"email": email},
         ).mappings().one_or_none()
         if existing is not None:
+            language = existing["language"]
             token = issue_token(
                 connection,
                 user_id=existing["id"],
@@ -158,7 +175,7 @@ def resend_verification(
 
     if token is not None:
         try:
-            _send_verification_email(email, token)
+            _send_verification_email(email, token, language)
         except MailDeliveryError:
             raise HTTPException(
                 status_code=503,
@@ -278,6 +295,362 @@ def login(
 @router.get("/me")
 def me(user=Depends(get_current_user)):
     return user
+
+
+@router.post("/password-reset/request", status_code=202)
+def request_password_reset(
+    request: PasswordResetRequest,
+    http_request: Request,
+):
+    email = str(request.email).strip().lower()
+    enforce(
+        f"password-reset:ip:{client_ip(http_request)}",
+        limit=RESET_IP_LIMIT,
+        window_seconds=RESET_IP_WINDOW,
+    )
+    enforce(
+        f"password-reset:email:{email}",
+        limit=RESET_EMAIL_LIMIT,
+        window_seconds=RESET_EMAIL_WINDOW,
+    )
+
+    token: str | None = None
+    language = "ru"
+
+    with engine.begin() as connection:
+        user = connection.execute(
+            text(
+                "SELECT id, language FROM users "
+                "WHERE LOWER(email) = LOWER(:email) "
+                "AND email_verified_at IS NOT NULL"
+            ),
+            {"email": email},
+        ).mappings().one_or_none()
+
+        if user is not None:
+            language = user["language"]
+            token = issue_token(
+                connection,
+                user_id=user["id"],
+                purpose="password_reset",
+            )
+
+    if token is not None:
+        content = password_reset_email(token, language)
+        try:
+            send_email(
+                to=email,
+                subject=content.subject,
+                text=content.text,
+            )
+        except MailDeliveryError:
+            raise HTTPException(
+                status_code=503,
+                detail="Email delivery is not configured",
+            )
+
+    # Always the same response so the endpoint cannot be used to enumerate
+    # registered addresses.
+    return {"message": "If the account exists, a reset email has been sent"}
+
+
+@router.post("/password-reset/confirm")
+def confirm_password_reset(
+    request: PasswordResetConfirm,
+    response: Response,
+    http_request: Request,
+):
+    enforce(
+        f"password-reset-confirm:ip:{client_ip(http_request)}",
+        limit=RESET_IP_LIMIT,
+        window_seconds=RESET_IP_WINDOW,
+    )
+
+    with engine.begin() as connection:
+        token_row = consume_token(
+            connection,
+            token=request.token,
+            purpose="password_reset",
+        )
+        updated = connection.execute(
+            text(
+                "UPDATE users SET password_hash = :password_hash "
+                "WHERE id = :user_id RETURNING id"
+            ),
+            {
+                "password_hash": hash_password(request.new_password),
+                "user_id": token_row["user_id"],
+            },
+        ).scalar_one_or_none()
+
+        if updated is None:
+            raise HTTPException(status_code=400, detail="User not found")
+
+        # A reset signs every device out, including the current one.
+        connection.execute(
+            text("DELETE FROM sessions WHERE user_id = :user_id"),
+            {"user_id": token_row["user_id"]},
+        )
+        connection.execute(
+            text(
+                "UPDATE user_tokens SET used_at = NOW() "
+                "WHERE user_id = :user_id "
+                "AND purpose = 'password_reset' "
+                "AND used_at IS NULL"
+            ),
+            {"user_id": token_row["user_id"]},
+        )
+
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"message": "Password updated. Please sign in again."}
+
+
+@router.post("/password/change")
+def change_password(
+    request: PasswordChange,
+    response: Response,
+    http_request: Request,
+    user=Depends(get_current_user),
+):
+    enforce(
+        f"password-change:user:{user['id']}",
+        limit=SENSITIVE_ACCOUNT_LIMIT,
+        window_seconds=SENSITIVE_ACCOUNT_WINDOW,
+    )
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(
+                "SELECT password_hash FROM users "
+                "WHERE id = :user_id FOR UPDATE"
+            ),
+            {"user_id": user["id"]},
+        ).mappings().one_or_none()
+
+        if row is None:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        if not verify_password(request.current_password, row["password_hash"]):
+            raise HTTPException(
+                status_code=400,
+                detail="Current password is incorrect",
+            )
+
+        if verify_password(request.new_password, row["password_hash"]):
+            raise HTTPException(
+                status_code=400,
+                detail="New password must differ from the current one",
+            )
+
+        connection.execute(
+            text(
+                "UPDATE users SET password_hash = :password_hash "
+                "WHERE id = :user_id"
+            ),
+            {
+                "password_hash": hash_password(request.new_password),
+                "user_id": user["id"],
+            },
+        )
+        connection.execute(
+            text("DELETE FROM sessions WHERE user_id = :user_id"),
+            {"user_id": user["id"]},
+        )
+        connection.execute(
+            text(
+                "UPDATE user_tokens SET used_at = NOW() "
+                "WHERE user_id = :user_id "
+                "AND purpose = 'password_reset' "
+                "AND used_at IS NULL"
+            ),
+            {"user_id": user["id"]},
+        )
+
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"message": "Password changed. Please sign in again."}
+
+
+@router.get("/email-change/availability")
+def email_change_availability(
+    email: str,
+    user=Depends(get_current_user),
+):
+    normalized = email.strip().lower()
+    if "@" not in normalized:
+        raise HTTPException(status_code=422, detail="Invalid email")
+
+    with engine.connect() as connection:
+        taken = connection.execute(
+            text(
+                "SELECT 1 FROM users "
+                "WHERE LOWER(email) = LOWER(:email) AND id <> :user_id"
+            ),
+            {"email": normalized, "user_id": user["id"]},
+        ).scalar_one_or_none()
+
+    return {"email": normalized, "available": taken is None}
+
+
+@router.post("/email-change/request", status_code=202)
+def request_email_change(
+    request: EmailChangeRequest,
+    http_request: Request,
+    user=Depends(get_current_user),
+):
+    enforce(
+        f"email-change:user:{user['id']}",
+        limit=SENSITIVE_ACCOUNT_LIMIT,
+        window_seconds=SENSITIVE_ACCOUNT_WINDOW,
+    )
+    new_email = str(request.new_email).strip().lower()
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(
+                "SELECT email, password_hash, language FROM users "
+                "WHERE id = :user_id FOR UPDATE"
+            ),
+            {"user_id": user["id"]},
+        ).mappings().one_or_none()
+
+        if row is None:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        if not verify_password(request.current_password, row["password_hash"]):
+            raise HTTPException(
+                status_code=400,
+                detail="Current password is incorrect",
+            )
+
+        if row["email"].strip().lower() == new_email:
+            raise HTTPException(
+                status_code=400,
+                detail="New email matches the current one",
+            )
+
+        taken = connection.execute(
+            text(
+                "SELECT 1 FROM users "
+                "WHERE LOWER(email) = LOWER(:email) AND id <> :user_id"
+            ),
+            {"email": new_email, "user_id": user["id"]},
+        ).scalar_one_or_none()
+
+        if taken is not None:
+            raise HTTPException(status_code=409, detail="Email is already in use")
+
+        token = issue_token(
+            connection,
+            user_id=user["id"],
+            purpose="email_change",
+            new_email=new_email,
+        )
+        language = row["language"]
+
+    content = email_change_email(token, new_email, language)
+    try:
+        send_email(
+            to=new_email,
+            subject=content.subject,
+            text=content.text,
+        )
+    except MailDeliveryError:
+        raise HTTPException(
+            status_code=503,
+            detail="Email delivery is not configured",
+        )
+
+    return {
+        "message": "Confirmation email sent to the new address",
+        "new_email": new_email,
+    }
+
+
+@router.post("/email-change/confirm")
+def confirm_email_change(
+    request: EmailChangeConfirm,
+    response: Response,
+    http_request: Request,
+):
+    enforce(
+        f"email-change-confirm:ip:{client_ip(http_request)}",
+        limit=RESET_IP_LIMIT,
+        window_seconds=RESET_IP_WINDOW,
+    )
+
+    try:
+        with engine.begin() as connection:
+            token_row = consume_token(
+                connection,
+                token=request.token,
+                purpose="email_change",
+            )
+            new_email = token_row["new_email"]
+            if not new_email:
+                raise HTTPException(status_code=400, detail="Invalid token")
+
+            locked = connection.execute(
+                text("SELECT id FROM users WHERE id = :user_id FOR UPDATE"),
+                {"user_id": token_row["user_id"]},
+            ).scalar_one_or_none()
+
+            if locked is None:
+                raise HTTPException(status_code=400, detail="User not found")
+
+            taken = connection.execute(
+                text(
+                    "SELECT 1 FROM users "
+                    "WHERE LOWER(email) = LOWER(:email) AND id <> :user_id"
+                ),
+                {"email": new_email, "user_id": token_row["user_id"]},
+            ).scalar_one_or_none()
+
+            if taken is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Email is already in use",
+                )
+
+            connection.execute(
+                text(
+                    "UPDATE users SET email = :email, email_verified_at = NOW() "
+                    "WHERE id = :user_id"
+                ),
+                {"email": new_email, "user_id": token_row["user_id"]},
+            )
+            connection.execute(
+                text("DELETE FROM sessions WHERE user_id = :user_id"),
+                {"user_id": token_row["user_id"]},
+            )
+            connection.execute(
+                text(
+                    "UPDATE user_tokens SET used_at = NOW() "
+                    "WHERE user_id = :user_id "
+                    "AND purpose = 'email_change' "
+                    "AND used_at IS NULL"
+                ),
+                {"user_id": token_row["user_id"]},
+            )
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="Email is already in use")
+
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"message": "Email updated. Please sign in again."}
+
+
+@router.post("/logout-all")
+def logout_all(
+    response: Response,
+    user=Depends(get_current_user),
+):
+    with engine.begin() as connection:
+        connection.execute(
+            text("DELETE FROM sessions WHERE user_id = :user_id"),
+            {"user_id": user["id"]},
+        )
+
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"message": "Signed out on all devices"}
 
 
 @router.post("/logout")

@@ -4,13 +4,24 @@ from __future__ import annotations
 
 from io import BytesIO
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import text
 
 from database import engine
 from dependencies import get_current_user
-from schemas.profile import ProfileUpdate
+from organization_cleanup import purge_organization
+from rate_limit import client_ip, enforce
+from schemas.profile import AccountDelete, ProfileUpdate
+from security import SESSION_COOKIE_NAME, verify_password
 
 router = APIRouter(prefix="/users/me", tags=["Profile"])
 
@@ -57,6 +68,91 @@ def update_profile(
             {"name": payload.name.strip(), "user_id": user["id"]},
         )
     return _load_profile(user["id"])
+
+
+@router.delete("")
+def delete_account(
+    payload: AccountDelete,
+    response: Response,
+    http_request: Request,
+    user=Depends(get_current_user),
+):
+    """Delete the current account after re-checking its password.
+
+    An owner may only leave an empty organization; otherwise ownership must be
+    transferred or the whole organization deleted first. When the owner is the
+    last member, the workspace is removed together with the account.
+    """
+
+    enforce(
+        f"account-delete:ip:{client_ip(http_request)}",
+        limit=5,
+        window_seconds=900,
+    )
+
+    with engine.begin() as connection:
+        account = connection.execute(
+            text(
+                "SELECT id, password_hash, organization_id, role "
+                "FROM users WHERE id = :user_id FOR UPDATE"
+            ),
+            {"user_id": user["id"]},
+        ).mappings().one_or_none()
+
+        if account is None:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        if not verify_password(payload.password, account["password_hash"]):
+            raise HTTPException(
+                status_code=400,
+                detail="Password is incorrect",
+            )
+
+        organization_id = account["organization_id"]
+
+        if organization_id is not None and account["role"] == "Owner":
+            other_members = connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM users "
+                    "WHERE organization_id = :organization_id "
+                    "AND id <> :user_id"
+                ),
+                {
+                    "organization_id": organization_id,
+                    "user_id": user["id"],
+                },
+            ).scalar_one()
+
+            if other_members > 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Transfer ownership or delete the organization "
+                        "before deleting the owner account"
+                    ),
+                )
+
+            purge_organization(connection, organization_id)
+        else:
+            connection.execute(
+                text(
+                    "UPDATE orders SET assignee_id = NULL "
+                    "WHERE assignee_id = :user_id"
+                ),
+                {"user_id": user["id"]},
+            )
+
+        connection.execute(
+            text("DELETE FROM sessions WHERE user_id = :user_id"),
+            {"user_id": user["id"]},
+        )
+        connection.execute(
+            text("DELETE FROM users WHERE id = :user_id"),
+            {"user_id": user["id"]},
+        )
+
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"message": "Account deleted"}
 
 
 def _normalize_avatar(content: bytes) -> bytes:

@@ -13,6 +13,8 @@ class PreferencesUpdate(BaseModel):
     theme: Theme | None = None
     language: Language | None = None
     date_format: DateFormat | None = None
+    notify_email: bool | None = None
+    notify_in_app: bool | None = None
 
     @model_validator(mode="after")
     def validate_payload(self) -> "PreferencesUpdate":

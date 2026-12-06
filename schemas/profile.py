@@ -13,3 +13,7 @@ class ProfileUpdate(BaseModel):
         if not value:
             raise ValueError("Name is required")
         return value
+
+
+class AccountDelete(BaseModel):
+    password: str = Field(min_length=1, max_length=128)

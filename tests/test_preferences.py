@@ -11,6 +11,8 @@ def test_new_user_gets_default_preferences(client):
         "theme": "light",
         "language": "ru",
         "date_format": "DD.MM.YYYY",
+        "notify_email": True,
+        "notify_in_app": True,
     }
 
     me = client.get("/auth/me").json()
@@ -36,6 +38,8 @@ def test_preferences_update_is_persisted(client):
         "theme": "dark",
         "language": "en",
         "date_format": "YYYY-MM-DD",
+        "notify_email": True,
+        "notify_in_app": True,
     }
 
     assert client.get("/users/me/preferences").json() == update.json()
@@ -59,6 +63,8 @@ def test_partial_preferences_update_keeps_other_fields(client):
         "theme": "dark",
         "language": "ru",
         "date_format": "DD.MM.YYYY",
+        "notify_email": True,
+        "notify_in_app": True,
     }
 
 
