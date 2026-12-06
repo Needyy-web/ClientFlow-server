@@ -14,7 +14,8 @@ router = APIRouter(prefix="/users", tags=["Users"])
 def get_users(user=Depends(require_organization)):
     with engine.connect() as connection:
         query = text(
-            "SELECT id, name, email, role "
+            "SELECT id, name, email, role, created_at, email_verified_at, "
+            "organization_joined_at "
             "FROM users "
             "WHERE organization_id = :organization_id "
             "ORDER BY "
@@ -146,14 +147,8 @@ def delete_user(user_id: int, user=Depends(require_admin)):
             ),
             {"user_id": user_id},
         )
-        connection.execute(
-            text("DELETE FROM comments WHERE user_id = :user_id"),
-            {"user_id": user_id},
-        )
-        connection.execute(
-            text("DELETE FROM activities WHERE user_id = :user_id"),
-            {"user_id": user_id},
-        )
+        # Comments and activities keep their history: migration 006 changes
+        # their author foreign keys to ON DELETE SET NULL.
         connection.execute(
             text("DELETE FROM sessions WHERE user_id = :user_id"),
             {"user_id": user_id},

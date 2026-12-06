@@ -1,5 +1,7 @@
 """Request models for organization endpoints."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -25,3 +27,8 @@ class OrganizationUpdate(BaseModel):
         if not value:
             raise ValueError("Value is required")
         return value
+
+
+class OrganizationTransfer(BaseModel):
+    user_id: int = Field(gt=0)
+    previous_owner_role: Literal["Admin", "Employee"]

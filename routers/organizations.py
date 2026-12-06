@@ -2,11 +2,14 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
 
 from database import engine
 from dependencies import get_current_user, require_organization, require_owner
-from schemas.organizations import OrganizationCreate, OrganizationUpdate
+from schemas.organizations import (
+    OrganizationCreate,
+    OrganizationTransfer,
+    OrganizationUpdate,
+)
 
 router = APIRouter(prefix="/organizations", tags=["Organizations"])
 
@@ -48,7 +51,8 @@ def create_organization(
 
         connection.execute(
             text(
-                "UPDATE users SET organization_id = :organization_id, role = 'Owner' "
+                "UPDATE users SET organization_id = :organization_id, "
+                "role = 'Owner', organization_joined_at = NOW() "
                 "WHERE id = :user_id AND organization_id IS NULL"
             ),
             {
@@ -110,49 +114,146 @@ def patched_organization(
         return dict(patched_organization)
 
 
-@router.delete("/{organization_id}")
-def delete_organization(organization_id: int, user=Depends(require_owner)):
+@router.post("/{organization_id}/transfer")
+def transfer_ownership(
+    organization_id: int,
+    payload: OrganizationTransfer,
+    user=Depends(require_owner),
+):
+    """Hand the organization to an existing member.
+
+    Roles are swapped in one transaction under row locks, so exactly one owner
+    remains even if two transfers are submitted concurrently.
+    """
+
     if organization_id != user["organization_id"]:
-        raise HTTPException(status_code=404, detail="Organization not deleted.")
+        raise HTTPException(status_code=404, detail="Organization not found")
 
     with engine.begin() as connection:
-        has_users = connection.execute(
+        organization = connection.execute(
             text(
-                "SELECT EXISTS ("
-                "SELECT 1 FROM users "
-                "WHERE organization_id = :organization_id"
-                ")"
+                "SELECT id, deletion_requested_at FROM organizations "
+                "WHERE id = :organization_id FOR UPDATE"
             ),
-            {"organization_id": user["organization_id"]},
-        ).scalar_one()
+            {"organization_id": organization_id},
+        ).mappings().one_or_none()
 
-        if has_users:
+        if organization is None:
+            raise HTTPException(status_code=404, detail="Organization not found")
+
+        if organization["deletion_requested_at"] is not None:
             raise HTTPException(
                 status_code=409,
-                detail="Organization still has users.",
+                detail="Organization is scheduled for deletion",
             )
 
-        query = text(
-            "DELETE FROM organizations "
-            "WHERE organizations.id = :id "
-            "AND organizations.id = :organization_id "
-            "RETURNING name, id, created_at"
+        members = connection.execute(
+            text(
+                "SELECT id, role FROM users "
+                "WHERE organization_id = :organization_id "
+                "ORDER BY id FOR UPDATE"
+            ),
+            {"organization_id": organization_id},
+        ).mappings().all()
+
+        owners = [member for member in members if member["role"] == "Owner"]
+
+        if len(owners) != 1 or owners[0]["id"] != user["id"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Ownership state changed, reload the page",
+            )
+
+        target = next(
+            (member for member in members if member["id"] == payload.user_id),
+            None,
         )
-        try:
-            result = connection.execute(
-                query,
-                {"id": organization_id, "organization_id": user["organization_id"]},
-            )
-        except IntegrityError:
+
+        if target is None:
+            raise HTTPException(status_code=404, detail="Employee not found")
+
+        if target["id"] == user["id"]:
             raise HTTPException(
-                status_code=409,
-                detail="Organization still has related records.",
+                status_code=400,
+                detail="Ownership cannot be transferred to yourself",
             )
 
-        deleted_organization = result.mappings().one_or_none()
-        if deleted_organization is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Organization not deleted.",
-            )
-        return dict(deleted_organization)
+        connection.execute(
+            text(
+                "UPDATE users SET role = 'Owner' "
+                "WHERE id = :user_id AND organization_id = :organization_id"
+            ),
+            {
+                "user_id": target["id"],
+                "organization_id": organization_id,
+            },
+        )
+        connection.execute(
+            text(
+                "UPDATE users SET role = :role "
+                "WHERE id = :user_id AND organization_id = :organization_id"
+            ),
+            {
+                "role": payload.previous_owner_role,
+                "user_id": user["id"],
+                "organization_id": organization_id,
+            },
+        )
+
+    return {
+        "message": "Ownership transferred",
+        "organization_id": organization_id,
+        "new_owner_id": target["id"],
+    }
+
+
+@router.delete("/{organization_id}")
+def request_organization_deletion(
+    organization_id: int,
+    user=Depends(require_owner),
+):
+    """Schedule organization deletion after a 30-day grace period."""
+
+    if organization_id != user["organization_id"]:
+        raise HTTPException(status_code=404, detail="Organization not found")
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(
+                "UPDATE organizations "
+                "SET deletion_requested_at = COALESCE(deletion_requested_at, NOW()) "
+                "WHERE id = :organization_id "
+                "RETURNING id, name, created_at, deletion_requested_at"
+            ),
+            {"organization_id": organization_id},
+        ).mappings().one_or_none()
+
+        if row is None:
+            raise HTTPException(status_code=404, detail="Organization not found")
+
+    return dict(row)
+
+
+@router.post("/{organization_id}/cancel-deletion")
+def cancel_organization_deletion(
+    organization_id: int,
+    user=Depends(require_owner),
+):
+    if organization_id != user["organization_id"]:
+        raise HTTPException(status_code=404, detail="Organization not found")
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(
+                "UPDATE organizations "
+                "SET deletion_requested_at = NULL "
+                "WHERE id = :organization_id "
+                "RETURNING id, name, created_at, deletion_requested_at"
+            ),
+            {"organization_id": organization_id},
+        ).mappings().one_or_none()
+
+        if row is None:
+            raise HTTPException(status_code=404, detail="Organization not found")
+
+    return dict(row)

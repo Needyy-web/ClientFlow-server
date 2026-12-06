@@ -16,7 +16,7 @@ def get_settings(user=Depends(get_current_user)):
             text(
                 "SELECT users.id, users.name, users.email, users.role, "
                 "users.organization_id, users.email_verified_at, users.created_at, "
-                "users.avatar_updated_at, "
+                "users.organization_joined_at, users.avatar_updated_at, "
                 "(users.avatar_data IS NOT NULL) AS has_avatar, "
                 "organizations.name AS organization_name, "
                 "organizations.created_at AS organization_created_at, "
@@ -31,11 +31,20 @@ def get_settings(user=Depends(get_current_user)):
         organization = None
         counts = None
         if profile["organization_id"] is not None:
+            owner = connection.execute(
+                text(
+                    "SELECT id, name FROM users "
+                    "WHERE organization_id = :organization_id AND role = 'Owner' "
+                    "ORDER BY id LIMIT 1"
+                ),
+                {"organization_id": profile["organization_id"]},
+            ).mappings().one_or_none()
             organization = {
                 "id": profile["organization_id"],
                 "name": profile["organization_name"],
                 "created_at": profile["organization_created_at"],
                 "deletion_requested_at": profile["deletion_requested_at"],
+                "owner": dict(owner) if owner is not None else None,
             }
             counts = dict(
                 connection.execute(
@@ -62,6 +71,7 @@ def get_settings(user=Depends(get_current_user)):
             "organization_id": profile["organization_id"],
             "email_verified_at": profile["email_verified_at"],
             "created_at": profile["created_at"],
+            "organization_joined_at": profile["organization_joined_at"],
             "has_avatar": profile["has_avatar"],
             "avatar_updated_at": profile["avatar_updated_at"],
         },

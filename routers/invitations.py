@@ -1,5 +1,6 @@
 """Employee invitation endpoints."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -8,6 +9,8 @@ from sqlalchemy.exc import IntegrityError
 
 from database import engine
 from dependencies import get_current_user, require_admin
+from emails import invitation_email
+from mailer import MailDeliveryError, send_email
 from rate_limit import client_ip, enforce
 from schemas.invitations import InvitationAccept, InvitationCreate
 from security import (
@@ -18,6 +21,8 @@ from security import (
     session_cookie_secure,
     set_session_cookie,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/invitations", tags=["Invitations"])
 
@@ -117,11 +122,32 @@ def create_invitation(
                 },
             )
             created_invitation = result.mappings().one()
+
+            organization_name = connection.execute(
+                text("SELECT name FROM organizations WHERE id = :id"),
+                {"id": user["organization_id"]},
+            ).scalar_one()
     except IntegrityError:
         raise HTTPException(
             status_code=409,
             detail="Invitation already exists",
         )
+
+    content = invitation_email(
+        token,
+        organization_name,
+        user.get("language", "ru"),
+    )
+    try:
+        send_email(
+            to=email,
+            subject=content.subject,
+            text=content.text,
+        )
+    except MailDeliveryError:
+        # The invitation is valid even when SMTP is unavailable; the admin can
+        # still copy the returned link from the dialog.
+        logger.exception("Could not deliver invitation email")
 
     return {**dict(created_invitation), "token": token}
 
@@ -249,7 +275,8 @@ def join_invitation_with_existing_account(
         connection.execute(
             text(
                 "UPDATE users "
-                "SET organization_id = :organization_id, role = 'Employee' "
+                "SET organization_id = :organization_id, role = 'Employee', "
+                "organization_joined_at = NOW() "
                 "WHERE id = :user_id"
             ),
             {
@@ -326,8 +353,10 @@ def accept_invitation(
 
             insert_user = text(
                 "INSERT INTO users "
-                "(name, email, password_hash, organization_id, role, email_verified_at) "
-                "VALUES (:name, :email, :password_hash, :organization_id, 'Employee', NOW()) "
+                "(name, email, password_hash, organization_id, role, "
+                "email_verified_at, organization_joined_at) "
+                "VALUES (:name, :email, :password_hash, :organization_id, "
+                "'Employee', NOW(), NOW()) "
                 "RETURNING id, name, email, role"
             )
             result = connection.execute(
