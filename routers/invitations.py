@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from database import engine
+from demo_mode import require_regular_mode
 from dependencies import get_current_user, require_admin
 from emails import invitation_email
 from mailer import MailDeliveryError, send_email
@@ -24,7 +25,9 @@ from security import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/invitations", tags=["Invitations"])
+router = APIRouter(
+    prefix="/invitations", tags=["Invitations"], dependencies=[Depends(require_regular_mode)],
+)
 
 INVITATION_TTL = timedelta(days=7)
 

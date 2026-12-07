@@ -4,6 +4,7 @@ from fastapi import Cookie, Depends, HTTPException
 from sqlalchemy import text
 
 from database import engine
+from demo_mode import is_demo_account, is_demo_mode
 from security import hash_token
 
 
@@ -31,7 +32,7 @@ def get_current_user(session_token: str | None = Cookie(default=None)):
         result = connection.execute(query, {"token_hash": token_hash})
         token_user = result.mappings().one_or_none()
 
-        if not token_user:
+        if not token_user or (is_demo_mode() and not is_demo_account(token_user)):
             raise HTTPException(status_code=401, detail="Invalid token")
         return dict(token_user)
 

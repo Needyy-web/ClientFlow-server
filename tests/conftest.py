@@ -30,6 +30,7 @@ if TEST_DB_NAME == BASE_DB_NAME:
 # Force the dedicated DB_* configuration before database.py reads the environment.
 # A managed DATABASE_URL must never become the target of schema resets.
 os.environ["DATABASE_URL"] = ""
+os.environ["DEMO_MODE"] = "false"
 os.environ["DB_NAME"] = TEST_DB_NAME
 os.environ.setdefault("ENVIRONMENT", "test")
 

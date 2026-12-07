@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from database import engine
+from demo_mode import DEMO_SESSION_WRITES, demo_password, is_demo_mode
 from mailer import is_development, validate_mail_settings
 
 from organization_cleanup import (
@@ -54,6 +55,9 @@ async def _cleanup_loop() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_production_settings()
+    if is_demo_mode():
+        yield
+        return
     # Remove overdue workspaces as soon as the API starts, then every 6 hours.
     try:
         await asyncio.to_thread(purge_expired_organizations)
@@ -95,6 +99,8 @@ app.add_middleware(
 
 def validate_production_settings() -> None:
     validate_mail_settings()
+    if is_demo_mode():
+        demo_password()
     if is_development():
         return
     required = ["FRONTEND_ORIGINS", "FRONTEND_URL"]
@@ -140,11 +146,16 @@ logging.getLogger("uvicorn.access").addFilter(SensitiveAccessLogFilter())
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     origin = request.headers.get("origin")
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+    writes = request.method not in {"GET", "HEAD", "OPTIONS"}
+    if writes and (
         (origin is not None and origin not in origins)
         or (origin is None and request.headers.get("sec-fetch-site") == "cross-site")
     ):
         response = JSONResponse({"detail": "Origin is not allowed"}, status_code=403)
+    elif is_demo_mode() and writes and (
+        request.method != "POST" or request.url.path not in DEMO_SESSION_WRITES
+    ):
+        response = JSONResponse({"detail": "Unavailable in demo mode"}, status_code=403)
     else:
         response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")

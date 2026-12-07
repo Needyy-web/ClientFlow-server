@@ -1,8 +1,7 @@
-import httpx
 import pytest
 
 from database import load_database_url
-from mailer import MailDeliveryError, send_email
+from mailer import send_email
 from main import validate_production_settings
 
 
@@ -70,25 +69,6 @@ def test_split_database_variables_remain_available(monkeypatch):
     assert url.query["sslmode"] == "disable"
 
 
-def test_production_validation_accepts_dsn_and_https_mail(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "production")
-    monkeypatch.setenv("DATABASE_URL", "postgresql://crm@managed.example/clientflow?sslmode=verify-full")
-    monkeypatch.setenv("FRONTEND_URL", "https://frontend.example")
-    monkeypatch.setenv("FRONTEND_ORIGINS", "https://frontend.example")
-    monkeypatch.setattr("main.origins", ["https://frontend.example"])
-    monkeypatch.setenv("MAIL_TRANSPORT", "resend")
-    monkeypatch.setenv("RESEND_API_KEY", "test-key")
-    monkeypatch.setenv("RESEND_FROM", "ClientFlow <mail@example.com>")
-    for key in ("DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD", "SMTP_HOST", "SMTP_FROM"):
-        monkeypatch.delenv(key, raising=False)
-
-    validate_production_settings()
-
-    monkeypatch.delenv("RESEND_API_KEY")
-    with pytest.raises(RuntimeError, match="RESEND_API_KEY"):
-        validate_production_settings()
-
-
 def test_production_validation_preserves_smtp_with_split_database_settings(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("DATABASE_URL", "")
@@ -99,7 +79,6 @@ def test_production_validation_preserves_smtp_with_split_database_settings(monke
     monkeypatch.setenv("FRONTEND_URL", "https://frontend.example")
     monkeypatch.setenv("FRONTEND_ORIGINS", "https://frontend.example")
     monkeypatch.setattr("main.origins", ["https://frontend.example"])
-    monkeypatch.delenv("MAIL_TRANSPORT", raising=False)
     monkeypatch.setenv("SMTP_HOST", "mail")
     monkeypatch.setenv("SMTP_FROM", "mail@example.com")
 
@@ -110,49 +89,7 @@ def test_production_validation_preserves_smtp_with_split_database_settings(monke
         validate_production_settings()
 
 
-def test_resend_transports_plain_text_over_https(monkeypatch):
-    monkeypatch.setenv("MAIL_TRANSPORT", "resend")
-    monkeypatch.setenv("RESEND_API_KEY", "test-key")
-    monkeypatch.setenv("RESEND_FROM", "ClientFlow <mail@example.com>")
-
-    def post(url, **options):
-        assert url == "https://api.resend.com/emails"
-        assert options["headers"] == {"Authorization": "Bearer test-key"}
-        assert options["follow_redirects"] is False
-        assert options["timeout"] == 15
-        assert options["json"] == {
-            "from": "ClientFlow <mail@example.com>",
-            "to": ["employee@example.com"],
-            "subject": "Verify",
-            "text": "Single-use link",
-        }
-        return httpx.Response(200, json={"id": "test-message"})
-
-    monkeypatch.setattr("mailer.httpx.post", post)
-    send_email(to="employee@example.com", subject="Verify", text="Single-use link")
-
-
-@pytest.mark.parametrize("failure", [302, 429, httpx.ConnectError("private network detail")])
-def test_resend_failures_omit_sensitive_data(monkeypatch, caplog, failure):
-    monkeypatch.setenv("MAIL_TRANSPORT", "resend")
-    monkeypatch.setenv("RESEND_API_KEY", "test-key")
-    monkeypatch.setenv("RESEND_FROM", "mail@example.com")
-
-    def post(*args, **options):
-        if isinstance(failure, Exception):
-            raise failure
-        return httpx.Response(failure, text="private provider detail")
-
-    monkeypatch.setattr("mailer.httpx.post", post)
-    with pytest.raises(MailDeliveryError, match="Resend delivery failed"):
-        send_email(to="employee@example.com", subject="Verify", text="Single-use link")
-
-    for secret in ("employee@example.com", "test-key", "Single-use link", "private"):
-        assert secret not in caplog.text
-
-
 def test_existing_smtp_environment_still_sends_mail(monkeypatch):
-    monkeypatch.delenv("MAIL_TRANSPORT", raising=False)
     monkeypatch.setenv("SMTP_HOST", "mail")
     monkeypatch.setenv("SMTP_PORT", "1025")
     monkeypatch.setenv("SMTP_FROM", "mail@example.com")

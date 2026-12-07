@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from database import engine
+from demo_mode import DEMO_EMAIL, demo_password, is_demo_account, is_demo_mode, require_regular_mode
 from dependencies import get_current_user
 from emails import (
     email_change_email,
@@ -244,14 +245,15 @@ def login(
 
     with engine.begin() as connection:
         select_query = text(
-            "SELECT id, organization_id, password_hash, email, email_verified_at "
-            "FROM users "
-            "WHERE LOWER(email) = LOWER(:email) "
+            "SELECT u.id, u.organization_id, u.password_hash, u.email, "
+            "u.email_verified_at, u.role, o.name AS organization_name "
+            "FROM users u LEFT JOIN organizations o ON o.id = u.organization_id "
+            "WHERE LOWER(u.email) = LOWER(:email) "
         )
         result = connection.execute(select_query, {"email": email})
         user = result.mappings().one_or_none()
 
-        if user is None:
+        if user is None or (is_demo_mode() and not is_demo_account(user)):
             # Keep the unknown-email path as expensive as a real bcrypt check.
             verify_password(request.password, DUMMY_PASSWORD_HASH)
             enforce(
@@ -294,6 +296,13 @@ def login(
         "message": "Logged in successfully",
         "user_id": user_id,
     }
+
+
+@router.post("/demo-login")
+def login_to_demo(response: Response, http_request: Request):
+    if not is_demo_mode():
+        raise HTTPException(status_code=404, detail="Not found")
+    return login(LoginRequest(email=DEMO_EMAIL, password=demo_password()), response, http_request)
 
 
 @router.get("/me")
@@ -471,7 +480,7 @@ def change_password(
     return {"message": "Password changed. Please sign in again."}
 
 
-@router.get("/email-change/availability")
+@router.get("/email-change/availability", dependencies=[Depends(require_regular_mode)])
 def email_change_availability(
     email: str,
     user=Depends(get_current_user),

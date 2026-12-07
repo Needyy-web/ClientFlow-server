@@ -1,4 +1,4 @@
-"""Transactional mail over SMTP or the Resend HTTPS API."""
+"""SMTP delivery with a development-only console fallback."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
-import httpx
+from demo_mode import is_demo_mode
 
 logger = logging.getLogger(__name__)
 
@@ -51,59 +51,18 @@ def _smtp_settings() -> dict[str, object] | None:
     }
 
 
-def _mail_transport() -> str:
-    transport = os.getenv("MAIL_TRANSPORT", "smtp").strip().lower()
-    if transport not in {"smtp", "resend"}:
-        raise RuntimeError("MAIL_TRANSPORT must be smtp or resend")
-    return transport
-
-
-def _resend_credentials() -> tuple[str, str]:
-    key = os.getenv("RESEND_API_KEY", "").strip()
-    sender = os.getenv("RESEND_FROM", "").strip()
-    if not key or not sender:
-        raise RuntimeError("Resend requires RESEND_API_KEY and RESEND_FROM")
-    return key, sender
-
-
 def validate_mail_settings() -> None:
-    if _mail_transport() == "resend":
-        _resend_credentials()
-    elif not is_development() and (
+    if not is_demo_mode() and not is_development() and (
         not os.getenv("SMTP_HOST", "").strip() or not os.getenv("SMTP_FROM", "").strip()
     ):
         raise RuntimeError("Production SMTP requires SMTP_HOST and SMTP_FROM")
 
 
-def _send_resend(*, to: str, subject: str, text: str) -> None:
-    try:
-        key, sender = _resend_credentials()
-    except RuntimeError:
-        raise MailDeliveryError("Resend is not configured") from None
-
-    try:
-        response = httpx.post(
-            "https://api.resend.com/emails",
-            headers={"Authorization": f"Bearer {key}"},
-            json={"from": sender, "to": [to], "subject": subject, "text": text},
-            timeout=15,
-            follow_redirects=False,
-        )
-    except httpx.RequestError as exc:
-        logger.error("Resend delivery failed (%s)", type(exc).__name__)
-        raise MailDeliveryError("Resend delivery failed") from None
-
-    if not response.is_success:
-        logger.error("Resend delivery failed (HTTP %d)", response.status_code)
-        raise MailDeliveryError("Resend delivery failed")
-
-
 def send_email(*, to: str, subject: str, text: str) -> None:
-    """Send a transactional message using the configured transport."""
+    """Send a transactional message using SMTP."""
 
-    if _mail_transport() == "resend":
-        _send_resend(to=to, subject=subject, text=text)
-        return
+    if is_demo_mode():
+        raise MailDeliveryError("Email is disabled in demo mode")
 
     settings = _smtp_settings()
 

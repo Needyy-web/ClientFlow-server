@@ -56,9 +56,39 @@ Select the FastAPI process preset with Python 3.12 and ASGI entry point `main:ap
 
 Use the managed database connection string as the backend's `DATABASE_URL`. A nonempty URL takes precedence over `DB_*`. The application accepts `postgresql://` and `postgres://`, and passes connection parameters to Psycopg. Production DSNs default to `sslmode=verify-full` and refuse modes that can connect unencrypted. For ONREZA's KAIKI v2 hostname, keep `sslmode=verify-full`. With this mode, the application uses the system trust store when no CA is specified. Use `sslrootcert=/path/to/ca.pem` in the DSN or set `PGSSLROOTCERT` for a provider-supplied CA. Keep the managed database hostname in the connection string so certificate hostname verification can succeed. [ONREZA managed PostgreSQL documentation](https://docs.onreza.ru/integrations/postgresql/)
 
-Set `MAIL_TRANSPORT=resend`, `RESEND_API_KEY` and `RESEND_FROM` to deliver via the Resend HTTPS API. Verify the sender domain in Resend and set the sending key through the hosting platform's secret settings. Example sender: `ClientFlow <mail@example.com>`. The API endpoint is `https://api.resend.com/emails` over port 443. [Resend send-email API](https://resend.com/docs/api-reference/emails/send-email)
+### Public demo on ONREZA
 
-For local Compose or installations that already use SMTP, leave `MAIL_TRANSPORT=smtp` (the default) and use the existing `DB_*` variables. Optional `DB_SSLMODE` and `DB_SSLROOTCERT` configure TLS in this mode. Production SMTP requires `SMTP_HOST` and `SMTP_FROM`. Set `SMTP_PORT`, `SMTP_USER` and `SMTP_PASSWORD` as required by the server, and use `SMTP_TLS=true` for STARTTLS or `SMTP_SSL=true` for implicit TLS. When running FastAPI as a service with an injected port, start it with `python -m uvicorn main:app --host 0.0.0.0 --port "${PORT:-8000}"`.
+Use a separate managed PostgreSQL database for the public demo. Configure the following backend variables:
+
+| Variable | Value |
+| --- | --- |
+| `ENVIRONMENT` | `production` |
+| `DEMO_MODE` | `true` |
+| `DEMO_PASSWORD` | The demo password as a deployment secret, 12–72 UTF-8 bytes |
+| `DATABASE_URL` | The managed PostgreSQL URL using `sslmode=verify-full` |
+| `FRONTEND_URL`, `FRONTEND_ORIGINS` | The exact public frontend HTTPS origin, without a path |
+
+The public login is `demo@example.com`. Quick sign-in verifies the configured password against the seeded bcrypt hash and issues the same production session cookie as manual sign-in. The demo accepts only the seeded verified employee account and serves CRM data read-only. Sign-in and individual sign-out remain available. Registration, email operations and all workspace writes are blocked, including account changes and deletion. Separate demo and production databases so only synthetic data is visible with the public login.
+
+**SQL Console on an empty database.** Generate one transaction containing the schema and data using the same `DEMO_PASSWORD` as the backend:
+
+```sh
+python -m seed_demo --write-sql ClientFlow-ONREZA-demo.sql
+```
+
+Run the whole file in ONREZA SQL Console. The generated file includes migration `000`, migrations `003–007`, a demo workspace, three members, two clients, four orders and one notification. It contains password hashes. It is intended for a fresh database.
+
+**Command on an already migrated but empty demo database.** Set `DATABASE_URL`, `DEMO_MODE=true` and the same `DEMO_PASSWORD`, then run:
+
+```sh
+python -m seed_demo
+```
+
+Both methods seed once and preserve existing data. For the frontend, set `DEMO_MODE=true` at build time and runtime. See the [frontend repository](https://github.com/Needyy-web/ClientFlow-frontend).
+
+### Normal SMTP setup
+
+For ordinary production, set `SMTP_HOST` and `SMTP_FROM`. Configure `SMTP_PORT`, `SMTP_USER` and `SMTP_PASSWORD` if required by your server, and use `SMTP_TLS=true` for STARTTLS or `SMTP_SSL=true` for implicit TLS. Local Compose can continue using `DB_*` and SMTP. Local development also retains the console mail fallback. When running FastAPI with an injected port, use `python -m uvicorn main:app --host 0.0.0.0 --port "${PORT:-8000}"`.
 
 ## API and permissions
 
