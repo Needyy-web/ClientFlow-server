@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,7 +27,9 @@ if not TEST_DB_NAME.endswith("_test"):
 if TEST_DB_NAME == BASE_DB_NAME:
     raise RuntimeError("TEST_DB_NAME must differ from DB_NAME")
 
-# database.py reads these at import time, so override before importing the app.
+# Force the dedicated DB_* configuration before database.py reads the environment.
+# A managed DATABASE_URL must never become the target of schema resets.
+os.environ["DATABASE_URL"] = ""
 os.environ["DB_NAME"] = TEST_DB_NAME
 os.environ.setdefault("ENVIRONMENT", "test")
 
@@ -41,14 +42,7 @@ from rate_limit import limiter  # noqa: E402
 
 def _admin_engine():
     return create_engine(
-        URL.create(
-            drivername="postgresql+psycopg",
-            username=os.environ["DB_USER"],
-            password=os.environ["DB_PASSWORD"],
-            host=os.environ["DB_HOST"],
-            port=int(os.environ["DB_PORT"]),
-            database="postgres",
-        ),
+        engine.url.set(database="postgres"),
         isolation_level="AUTOCOMMIT",
     )
 

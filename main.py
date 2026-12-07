@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from database import engine
-from mailer import is_development
+from mailer import is_development, validate_mail_settings
 
 from organization_cleanup import (
     CLEANUP_INTERVAL_SECONDS,
@@ -94,12 +94,12 @@ app.add_middleware(
 )
 
 def validate_production_settings() -> None:
+    validate_mail_settings()
     if is_development():
         return
-    required = (
-        "DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD", "FRONTEND_ORIGINS",
-        "FRONTEND_URL", "SMTP_HOST", "SMTP_FROM",
-    )
+    required = ["FRONTEND_ORIGINS", "FRONTEND_URL"]
+    if not os.getenv("DATABASE_URL", "").strip():
+        required.extend(("DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD"))
     missing = [key for key in required if not os.getenv(key, "").strip()]
     if missing:
         raise RuntimeError(f"Missing production settings: {', '.join(missing)}")

@@ -370,7 +370,7 @@ def seed() -> Counter:
 
 
 if __name__ == "__main__":
-    print(f"Seeding local database: {engine.url.render_as_string(hide_password=True)}")
+    print(f"Seeding local database: {engine.url.database}")
     print("Development only. Existing database records will be preserved.")
     results = seed()
     for table in TABLE_COLUMNS:

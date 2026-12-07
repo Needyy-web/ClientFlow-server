@@ -44,11 +44,21 @@ See [demo instructions](SEEDING.md) for a separate demo database and [frontend E
 
 ## Production
 
-- Set `ENVIRONMENT=production`. The server requires database credentials, HTTPS `FRONTEND_URL` matching an entry in `FRONTEND_ORIGINS`, and `SMTP_HOST` and `SMTP_FROM`. Set `SMTP_TLS=true` for STARTTLS or `SMTP_SSL=true` for implicit TLS.
-- Serve both services behind an HTTPS reverse proxy. Route `/api/*` to FastAPI with the `/api` prefix stripped, while keeping the frontend’s exact `/api/avatar` route on Next.js. Keep FastAPI and PostgreSQL on private listeners. Set the frontend’s `NEXT_PUBLIC_API_BASE_URL=/api` and `API_BASE_URL` to the internal FastAPI address.
+- Set `ENVIRONMENT=production` and set `FRONTEND_URL` to the public HTTPS frontend origin. Include that exact origin in `FRONTEND_ORIGINS` (comma-separated for multiple origins). The production cookie remains Secure, HttpOnly and SameSite=Lax.
+- Set the frontend’s `NEXT_PUBLIC_API_BASE_URL=/api` and `API_BASE_URL` to FastAPI’s reachable URL. Next.js handles the reverse proxy and keeps the avatar handler local. Keep the backend on a private listener if deployment networking allows it.
 - Start with one API worker per installation because authentication rate limits are local to a process. Pass forwarded-header trust only for your actual proxy. Disable raw URL, query string and request-body logs at the edge for authentication links, email changes and invitations. Limit request sizes upstream, allowing enough for a 2 MiB multipart avatar.
 - Use `GET /` for liveness and `GET /health/ready` for PostgreSQL readiness. Apply migrations before starting the API. Set the server and PostgreSQL timezone to UTC for stored legacy timestamps. Monitor API errors, SMTP delivery and PostgreSQL backups.
 - Cleanup runs at startup and every six hours. You can also run `python -m organization_cleanup` from a configured API host. A PostgreSQL advisory lock prevents overlapping cleanup runs.
+
+### ONREZA service, database and transactional mail
+
+Select the FastAPI process preset with Python 3.12 and ASGI entry point `main:app`. Install the production packages from `requirements.txt`. Use `/health/ready` as the readiness check after applying the existing migrations. [ONREZA FastAPI documentation](https://docs.onreza.ru/projects/frameworks/)
+
+Use the managed database connection string as the backend's `DATABASE_URL`. A nonempty URL takes precedence over `DB_*`. The application accepts `postgresql://` and `postgres://`, and passes connection parameters to Psycopg. Production DSNs default to `sslmode=verify-full` and refuse modes that can connect unencrypted. For ONREZA's KAIKI v2 hostname, keep `sslmode=verify-full`. With this mode, the application uses the system trust store when no CA is specified. Use `sslrootcert=/path/to/ca.pem` in the DSN or set `PGSSLROOTCERT` for a provider-supplied CA. Keep the managed database hostname in the connection string so certificate hostname verification can succeed. [ONREZA managed PostgreSQL documentation](https://docs.onreza.ru/integrations/postgresql/)
+
+Set `MAIL_TRANSPORT=resend`, `RESEND_API_KEY` and `RESEND_FROM` to deliver via the Resend HTTPS API. Verify the sender domain in Resend and set the sending key through the hosting platform's secret settings. Example sender: `ClientFlow <mail@example.com>`. The API endpoint is `https://api.resend.com/emails` over port 443. [Resend send-email API](https://resend.com/docs/api-reference/emails/send-email)
+
+For local Compose or installations that already use SMTP, leave `MAIL_TRANSPORT=smtp` (the default) and use the existing `DB_*` variables. Optional `DB_SSLMODE` and `DB_SSLROOTCERT` configure TLS in this mode. Production SMTP requires `SMTP_HOST` and `SMTP_FROM`. Set `SMTP_PORT`, `SMTP_USER` and `SMTP_PASSWORD` as required by the server, and use `SMTP_TLS=true` for STARTTLS or `SMTP_SSL=true` for implicit TLS. When running FastAPI as a service with an injected port, start it with `python -m uvicorn main:app --host 0.0.0.0 --port "${PORT:-8000}"`.
 
 ## API and permissions
 
@@ -79,6 +89,6 @@ The Owner can only be changed through ownership transfer. Account deletion requi
 
 ## Tests
 
-Install `requirements-dev.txt` and run `python -m pytest -ra` with a local PostgreSQL login able to create a dedicated test database. The fixture uses and recreates `<DB_NAME>_test` or `TEST_DB_NAME`, rejects an identical database name, and applies the same migrations as a fresh deployment. GitHub Actions runs the same suite on temporary PostgreSQL 17.
+Install `requirements-dev.txt` and run `python -m pytest -ra` with a local PostgreSQL login able to create a dedicated test database. The fixture uses `DB_*` (including when a managed `DATABASE_URL` is set) and recreates `<DB_NAME>_test` or `TEST_DB_NAME`, rejects an identical database name, and applies the same migrations as a fresh deployment. GitHub Actions runs the same suite on temporary PostgreSQL 17.
 
 See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) and [TASKS.md](TASKS.md) for scope and remaining deployment checks.
