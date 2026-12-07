@@ -187,6 +187,8 @@ def create_demo_attachment(
 
 
 def seed() -> Counter:
+    if not (engine.url.database or "").endswith("_demo"):
+        raise RuntimeError("Demo seeding requires a dedicated database ending in _demo")
     stats: Counter = Counter()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     order_index = 0

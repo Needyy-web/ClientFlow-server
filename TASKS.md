@@ -1,104 +1,20 @@
-# ClientFlow — статус выполнения ТЗ
+# ClientFlow MVP status
 
-Обновлено: 2026-12-07.
+## Implemented
 
-Статусы: `[x]` готово и проверено, `[~]` частично, `[ ]` не реализовано.
+- Public landing and auth flows, email verification and resend, reset and change confirmations, separate public and account theme.
+- Tenant dashboard with real counts, recent order creation, assigned open orders and in-place order creation.
+- Company CRUD, contact validation, search and pagination. Linked orders block company deletion.
+- Order CRUD, assignment, status, date, archive and restore. Owner/Admin permanent removal is archive-only.
+- Employees, invitation lifecycle, organization ownership transfer, deferred deletion, cleanup and cancellation.
+- Account profile, avatar crop and re-encoding, security controls, preferences and notifications.
+- English/Russian dictionaries and date-format preferences for the workspace.
+- Production examples, database migration instructions, readiness, roles and security documentation. Separate CI checks and a browser smoke test with local SMTP.
 
-## 1. Публичная главная страница
+## Production handoff
 
-- [x] Светлая тема по умолчанию (лендинг переработан в светлом стиле).
-- [x] Переключатель темы для неавторизованного пользователя.
-- [x] Сохранение темы в cookie и localStorage.
-- [x] Отсутствие мерцания: тема читается на сервере из cookie.
-- [x] Тёмные стили лендинга и превью интерфейса.
-- [x] Изоляция публичной темы от темы аккаунта.
-
-## 2. Создание заказа с Dashboard
-
-- [ ] Существующая модалка `AddOrderButton` переиспользуется на Dashboard.
-- [ ] После создания данные Dashboard обновляются через `router.refresh()`.
-- [x] Создание со страницы заказов сохранено.
-
-## 3. Аватар
-
-- [x] Предпросмотр и кадрирование с масштабом и позиционированием.
-- [x] Сохранение 512×512 JPEG на сервере.
-- [x] Проверка JPEG/PNG/WebP и лимита 2 МБ на сервере.
-- [x] Удаление EXIF (повторное кодирование на сервере).
-- [x] Отображение аватара во всех компонентах (общий `Avatar`).
-
-## 4. Безопасность аккаунта
-
-- [ ] Запрос ссылки на смену пароля.
-- [ ] Подтверждение смены пароля по одноразовому токену.
-- [ ] Страница восстановления пароля.
-- [ ] Отзыв всех сессий после смены пароля.
-- [ ] Смена email с подтверждением текущего пароля.
-- [ ] Подтверждение нового email по ссылке.
-- [ ] Отображение ожидающего подтверждения email.
-- [ ] Отзыв сессий после смены email.
-- [ ] Выход со всех устройств.
-- [ ] Удаление собственного аккаунта.
-- [ ] Запрет удаления владельца, если в организации есть другие сотрудники.
-
-## 5. Организация
-
-- [ ] Редактирование названия владельцем.
-- [ ] Просмотр информации для Admin/Employee.
-- [ ] Передача владения с выбором новой роли.
-- [ ] Запрет передачи самому себе и пользователю другой организации.
-- [ ] Транзакционная смена ролей и защита от гонок.
-- [ ] Отложенное удаление на 30 дней.
-- [ ] Предупреждение в рабочем пространстве и отмена удаления.
-- [ ] Очистка просроченных организаций: при старте, каждые 6 часов, CLI.
-- [ ] Отвязка сотрудников и отзыв их сессий.
-
-## 6. Локализация
-
-- [~] Типизированные словари RU/EN и клиентский провайдер.
-- [~] Авторизация и регистрация используют словарь, но язык захардкожен на `ru`.
-- [ ] Публичный переключатель языка и cookie.
-- [ ] Dashboard, клиенты, заказы, архив, сотрудники, настройки.
-- [ ] Модальные окна, ошибки, пустые состояния, скелетоны.
-- [ ] Статусы заказов и роли через словарь.
-- [ ] Письма на языке получателя.
-
-## 7. Формат дат
-
-- [ ] Настройка DD.MM.YYYY / MM/DD/YYYY / YYYY-MM-DD.
-- [ ] Применение во всём интерфейсе.
-- [ ] Сохранение в preferences и cookie.
-
-## 8. Уведомления
-
-- [ ] Настройки email-уведомлений.
-- [ ] Настройки внутрисистемных уведомлений.
-- [ ] Реальные события (назначение исполнителя).
-- [ ] Обязательные письма безопасности не отключаются.
-
-## 9. Сотрудники и приглашения
-
-- [x] Список сотрудников.
-- [ ] Информация о сотруднике (дата присоединения).
-- [x] Изменение роли с проверкой прав.
-- [x] Удаление сотрудника.
-- [x] Приглашения с одноразовым токеном и сроком.
-- [x] Роль Employee по умолчанию.
-- [x] Регистрация по приглашению с автоматическим подтверждением почты.
-- [x] Защита от повторного использования и доступа к чужим организациям.
-- [x] Запрет приглашения зарегистрированного email.
-
-## 10. Архив заказов
-
-- [x] Архивирование и восстановление.
-- [x] Отдельная страница архива.
-- [x] Фильтрация активных и архивных.
-- [x] Метрики Dashboard учитывают архив.
-
-## 11. Тесты, документация, аудит
-
-- [~] Backend-тесты для auth/profile/preferences/organizations.
-- [ ] Тесты безопасности, организаций, заказов и архива.
-- [ ] `SECURITY_AUDIT.md`.
-- [ ] Актуальные README и `.env.example`.
-- [ ] Проверки tsc, eslint, build, pytest.
+- Apply migrations based on the database's recorded state. Check ownership integrity before 007.
+- Verify real SMTP credentials and delivery, proxy origin routing, TLS, log redaction and backup restore in the target infrastructure.
+- Screen-level filtering and pagination currently operate on the tenant results returned by the API. Introduce server-side list pagination if tenant sizes make full-list transfers expensive.
+- Notification polling updates the unread badge while visible. The notifications screen refreshes on navigation and mutations.
+- The Dashboard displays order creation activity. The MVP has no cross-entity audit feed.

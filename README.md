@@ -1,29 +1,84 @@
-# ClientFlow server
+# ClientFlow API
 
-FastAPI API backed by PostgreSQL. The application currently exposes orders and client companies CRUD routes.
-
-## Project layout
-
-- `main.py` — creates the FastAPI app and includes route modules.
-- `database.py` — configures the shared SQLAlchemy engine from local environment variables.
-- `routers/orders.py` — orders CRUD and archive filter.
-- `routers/companies.py` — client companies CRUD.
-- `schemas/orders.py`, `schemas/companies.py` — Pydantic request models.
-- `seed.py` — optional Faker demo-data generator; see `SEEDING.md`.
+FastAPI API for a B2B CRM running on PostgreSQL and SQLAlchemy Core. The [frontend](https://github.com/Needyy-web/ClientFlow-frontend) is deployed separately.
 
 ## Run locally
 
-1. Configure a local PostgreSQL database with the existing ClientFlow tables and relationships. This repository does not create or migrate the schema automatically.
-2. Copy `.env.example` to `.env` and supply your **local** database connection values. Never commit `.env`.
-3. Install requirements: `python -m pip install -r requirements.txt`.
-4. Start from the repository root: `python -m uvicorn main:app --reload`.
-5. Open `http://127.0.0.1:8000/docs`.
+Install Python 3.12 and PostgreSQL 17. Create an empty database and give a local PostgreSQL login ownership. Copy `.env.example` to `.env` and set its connection details.
 
-## Endpoints
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+```
 
-- `GET /orders` — active orders by default, or `?archived=true` for archived orders.
-- `GET /orders/{order_id}`, `POST /orders`, `PATCH /orders/{order_id}`, `DELETE /orders/{order_id}`.
-- `GET /client_companies`, `POST /client_companies`, `PATCH /client_companies/{company_id}`, `DELETE /client_companies/{company_id}`.
-- `GET /` — basic server health message.
+### Database
 
-**Caution:** `DELETE /orders/{order_id}` permanently removes an order. If the database has `ON DELETE CASCADE` configured, its related rows may also be deleted. This does not delete any physical files stored outside PostgreSQL.
+Set `PGHOST`, `PGPORT`, `PGUSER`, and `PGDATABASE` to your local database settings. Use a password prompt or a protected `.pgpass` file. Run the following from the server checkout on a **new, empty database**.
+
+```sh
+for migration in migrations/000_*.sql migrations/00[3-9]_*.sql; do
+  psql -X -v ON_ERROR_STOP=1 -f "$migration" || exit 1
+done
+```
+
+`000_base_schema.sql` includes the effects of 001 and 002. Upgrades should start after the last applied migration. For a database already at 006, apply just 007. Never reapply 003 to a running installation because its historical backfill marks pre-existing accounts verified. Take a PostgreSQL backup and rehearse restore before upgrading a deployed database.
+
+Migration 007 adds workspace indexes and a partial unique index permitting at most one owner per organization. Before upgrading older installations, check for legacy organizations with a missing or duplicate owner.
+
+```sql
+SELECT o.id, COUNT(u.id) AS owners
+FROM organizations o
+LEFT JOIN users u ON u.organization_id = o.id AND u.role = 'Owner'
+GROUP BY o.id HAVING COUNT(u.id) <> 1;
+```
+
+Resolve any discrepancies with the organization operators before running the migration.
+
+```sh
+python -m uvicorn main:app --host 127.0.0.1 --port 8000
+curl -f http://127.0.0.1:8000/health/ready
+```
+
+See [demo instructions](SEEDING.md) for a separate demo database and [frontend E2E setup](https://github.com/Needyy-web/ClientFlow-frontend) for a browser test that receives synthetic email via local SMTP.
+
+## Production
+
+- Set `ENVIRONMENT=production`. The server requires database credentials, HTTPS `FRONTEND_URL` matching an entry in `FRONTEND_ORIGINS`, and `SMTP_HOST` and `SMTP_FROM`. Set `SMTP_TLS=true` for STARTTLS or `SMTP_SSL=true` for implicit TLS.
+- Serve both services behind an HTTPS reverse proxy. Route `/api/*` to FastAPI with the `/api` prefix stripped, while keeping the frontend’s exact `/api/avatar` route on Next.js. Keep FastAPI and PostgreSQL on private listeners. Set the frontend’s `NEXT_PUBLIC_API_BASE_URL=/api` and `API_BASE_URL` to the internal FastAPI address.
+- Start with one API worker per installation because authentication rate limits are local to a process. Pass forwarded-header trust only for your actual proxy. Disable raw URL, query string and request-body logs at the edge for authentication links, email changes and invitations. Limit request sizes upstream, allowing enough for a 2 MiB multipart avatar.
+- Use `GET /` for liveness and `GET /health/ready` for PostgreSQL readiness. Apply migrations before starting the API. Set the server and PostgreSQL timezone to UTC for stored legacy timestamps. Monitor API errors, SMTP delivery and PostgreSQL backups.
+- Cleanup runs at startup and every six hours. You can also run `python -m organization_cleanup` from a configured API host. A PostgreSQL advisory lock prevents overlapping cleanup runs.
+
+## API and permissions
+
+Set `ENABLE_API_DOCS=true` in development for `/docs` and `/openapi.json`. Sign-in, registration, profile and invitation workflows use JSON. Avatar upload uses multipart. Private routes authenticate the host-only `session_token` cookie.
+
+| Area | Routes and behavior |
+| --- | --- |
+| Auth | `/auth/register`, `/auth/register/resend`, `/auth/register/confirm`, `/auth/login`, `/auth/me`, `/auth/password-reset/*`, `/auth/password/change`, `/auth/email-change/*`, `/auth/logout`, `/auth/logout-all`. Verification requires the token and the original registration password. |
+| Dashboard | `GET /dashboard`. Open counts exclude archive and terminal statuses. Overdue means an open order due before today in UTC. Recent activity lists newly created unarchived orders. Assignments show the signed-in user's open orders. |
+| Clients | `GET/POST /client_companies`, `GET/PATCH/DELETE /client_companies/{id}`. PATCH distinguishes omitted and empty contact fields. Delete returns 409 when any order still references the company. |
+| Orders | `GET/POST /orders`, `GET/PATCH/DELETE /orders/{id}`. Archive and restore by PATCH `is_archived`. Pass `archived=true` to list archival records. Permanent deletion requires Owner or Admin and a record already in the archive. The order’s attachments, comments, activity and notifications follow existing DB cascade rules. |
+| Organization | `GET/POST /organizations`, `PATCH/DELETE /organizations/{id}`, `POST /organizations/{id}/transfer` or `/cancel-deletion`. |
+| Employees | `GET /users`, `PATCH /users/{id}/role`, `DELETE /users/{id}`, `/invitations` and its token routes. |
+| Settings | `GET /settings`, `GET/PATCH/DELETE /users/me`, `GET/PUT/DELETE /users/me/avatar`, `GET/PATCH /users/me/preferences`. |
+| Notifications | `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`, `POST /notifications/read-all`. |
+
+| Operation | Owner | Admin | Employee |
+| --- | --- | --- | --- |
+| Organization clients, order CRUD up to archive/restore, members list | Yes | Yes | Yes |
+| Permanently delete archived orders | Yes | Yes | No |
+| Invite or revoke invitations | Yes | Yes | No |
+| Remove employees | Yes | Yes | No |
+| Remove administrators or assign admin role | Yes | No | No |
+| Rename, transfer, schedule or cancel organization deletion | Yes | No | No |
+| Edit own account and preferences | Yes | Yes | Yes |
+
+The Owner can only be changed through ownership transfer. Account deletion requires the account password and is blocked for an Owner with other members. All private resources are scoped server-side.
+
+## Tests
+
+Install `requirements-dev.txt` and run `python -m pytest -ra` with a local PostgreSQL login able to create a dedicated test database. The fixture uses and recreates `<DB_NAME>_test` or `TEST_DB_NAME`, rejects an identical database name, and applies the same migrations as a fresh deployment. GitHub Actions runs the same suite on temporary PostgreSQL 17.
+
+See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) and [TASKS.md](TASKS.md) for scope and remaining deployment checks.

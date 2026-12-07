@@ -6,11 +6,11 @@ It checks each record's identifying fields before insert, so rerunning does not 
 
 ## Run in PyCharm on Windows
 
-1. Make sure PostgreSQL is running and your local `clientflow` database already has the eight project tables.
+1. Make sure PostgreSQL is running and your dedicated `clientflow_demo` database has the current migrations.
 2. In the server project's terminal, activate its existing virtual environment if necessary.
 3. Install dependencies: `python -m pip install -r requirements.txt`.
 4. Configure your local `.env` using `.env.example` as a template. **Never commit `.env`**.
-5. Ensure `DB_NAME` is pointing at your local development database.
+5. Ensure `DB_NAME` is pointing at the dedicated database ending in `_demo`.
 6. Run: `python seed.py`. There is no need to run Uvicorn first.
 
 ## Expected additions on a fresh demo dataset
