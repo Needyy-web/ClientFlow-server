@@ -20,7 +20,10 @@ def get_settings(user=Depends(get_current_user)):
                 "(users.avatar_data IS NOT NULL) AS has_avatar, "
                 "organizations.name AS organization_name, "
                 "organizations.created_at AS organization_created_at, "
-                "organizations.deletion_requested_at "
+                "organizations.deletion_requested_at, "
+                "(SELECT new_email FROM user_tokens t WHERE t.user_id = users.id "
+                " AND t.purpose = 'email_change' AND t.used_at IS NULL "
+                " AND t.expires_at > NOW() ORDER BY t.id DESC LIMIT 1) AS pending_email "
                 "FROM users "
                 "LEFT JOIN organizations ON organizations.id = users.organization_id "
                 "WHERE users.id = :user_id"
@@ -67,6 +70,7 @@ def get_settings(user=Depends(get_current_user)):
             "id": profile["id"],
             "name": profile["name"],
             "email": profile["email"],
+            "pending_email": profile["pending_email"],
             "role": profile["role"],
             "organization_id": profile["organization_id"],
             "email_verified_at": profile["email_verified_at"],

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -39,6 +41,7 @@ from security import (
 from tokens import consume_token, issue_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 LOGIN_IP_LIMIT = 300
 LOGIN_IP_WINDOW = 300
@@ -83,6 +86,7 @@ def register(
     )
     email = str(request.email).strip().lower()
     token: str | None = None
+    language = request.language
 
     try:
         with engine.begin() as connection:
@@ -92,7 +96,7 @@ def register(
             )
             existing = connection.execute(
                 text(
-                    "SELECT id, email_verified_at FROM users "
+                    "SELECT id, email_verified_at, language FROM users "
                     "WHERE LOWER(email) = LOWER(:email)"
                 ),
                 {"email": email},
@@ -101,14 +105,15 @@ def register(
             if existing is None:
                 result = connection.execute(
                     text(
-                        "INSERT INTO users (name, email, password_hash) "
-                        "VALUES (:name, :email, :password_hash) "
+                        "INSERT INTO users (name, email, password_hash, language) "
+                        "VALUES (:name, :email, :password_hash, :language) "
                         "RETURNING id"
                     ),
                     {
                         "name": request.name.strip(),
                         "email": email,
                         "password_hash": hash_password(request.password),
+                        "language": language,
                     },
                 )
                 user_id = result.scalar_one()
@@ -118,11 +123,21 @@ def register(
                     purpose="email_verify",
                 )
             elif existing["email_verified_at"] is None:
-                token = issue_token(
-                    connection,
-                    user_id=existing["id"],
-                    purpose="email_verify",
-                )
+                # Supersede abandoned signups. Verification also requires the
+                # password from the same signup, so a link alone cannot activate it.
+                updated_id = connection.execute(
+                    text(
+                        "UPDATE users SET name = :name, language = :language, "
+                        "password_hash = :password_hash WHERE id = :id "
+                        "AND email_verified_at IS NULL RETURNING id"
+                    ),
+                    {
+                        "name": request.name, "language": language,
+                        "password_hash": hash_password(request.password), "id": existing["id"],
+                    },
+                ).scalar_one_or_none()
+                if updated_id is not None:
+                    token = issue_token(connection, user_id=updated_id, purpose="email_verify")
     except IntegrityError:
         # A concurrent request created the account. Treat it exactly like an
         # already registered address to avoid account enumeration.
@@ -130,12 +145,9 @@ def register(
 
     if token is not None:
         try:
-            _send_verification_email(email, token)
+            _send_verification_email(email, token, language)
         except MailDeliveryError:
-            raise HTTPException(
-                status_code=503,
-                detail="Email delivery is not configured",
-            )
+            logger.error("Could not deliver public account email")
 
     return {
         "message": "If the address is new, a verification email has been sent"
@@ -177,10 +189,7 @@ def resend_verification(
         try:
             _send_verification_email(email, token, language)
         except MailDeliveryError:
-            raise HTTPException(
-                status_code=503,
-                detail="Email delivery is not configured",
-            )
+            logger.error("Could not deliver public account email")
 
     return {
         "message": "If the address needs verification, an email has been sent"
@@ -193,36 +202,31 @@ def confirm_registration(
     http_request: Request,
     response: Response,
 ):
+    enforce(f"register:confirm:ip:{client_ip(http_request)}", limit=60, window_seconds=300)
+    enforce(f"register:confirm:token:{hash_token(request.token)}", limit=8, window_seconds=300)
     with engine.begin() as connection:
-        token_row = consume_token(
-            connection,
-            token=request.token,
-            purpose="email_verify",
-        )
-        user = connection.execute(
+        account = connection.execute(
             text(
-                "UPDATE users "
-                "SET email_verified_at = COALESCE(email_verified_at, NOW()) "
-                "WHERE id = :user_id "
-                "RETURNING id, name, email, role, organization_id"
+                "SELECT u.id, u.password_hash FROM users u "
+                "JOIN user_tokens t ON t.user_id = u.id "
+                "WHERE t.token_hash = :token_hash AND t.purpose = 'email_verify' "
+                "AND t.used_at IS NULL AND t.expires_at > NOW() "
+                "AND u.email_verified_at IS NULL FOR NO KEY UPDATE OF u"
             ),
-            {"user_id": token_row["user_id"]},
+            {"token_hash": hash_token(request.token)},
         ).mappings().one_or_none()
+        if account is None or not verify_password(request.password, account["password_hash"]):
+            raise HTTPException(status_code=400, detail="Verification link or password is invalid")
 
-        if user is None:
-            raise HTTPException(status_code=400, detail="User not found")
+        consume_token(connection, token=request.token, purpose="email_verify")
+        connection.execute(
+            text("UPDATE users SET email_verified_at = NOW() WHERE id = :id"),
+            {"id": account["id"]},
+        )
+        session_token = create_session(connection, account["id"])
 
-        session_token = create_session(connection, user["id"])
-
-    set_session_cookie(
-        response,
-        session_token,
-        secure=session_cookie_secure(http_request),
-    )
-    return {
-        "message": "Email confirmed",
-        "user_id": user["id"],
-    }
+    set_session_cookie(response, session_token, secure=session_cookie_secure(http_request))
+    return {"message": "Email confirmed", "user_id": account["id"]}
 
 
 @router.post("/login")
@@ -344,10 +348,7 @@ def request_password_reset(
                 text=content.text,
             )
         except MailDeliveryError:
-            raise HTTPException(
-                status_code=503,
-                detail="Email delivery is not configured",
-            )
+            logger.error("Could not deliver public account email")
 
     # Always the same response so the endpoint cannot be used to enumerate
     # registered addresses.

@@ -91,6 +91,12 @@ def delete_account(
     )
 
     with engine.begin() as connection:
+        # Match ownership transfer and cleanup lock order.
+        if user["organization_id"] is not None:
+            connection.execute(
+                text("SELECT id FROM organizations WHERE id = :id FOR UPDATE"),
+                {"id": user["organization_id"]},
+            )
         account = connection.execute(
             text(
                 "SELECT id, password_hash, organization_id, role "
@@ -110,6 +116,8 @@ def delete_account(
 
         organization_id = account["organization_id"]
 
+        if organization_id is not None and organization_id != user["organization_id"]:
+            raise HTTPException(status_code=409, detail="Organization membership changed")
         if organization_id is not None and account["role"] == "Owner":
             other_members = connection.execute(
                 text(
@@ -158,8 +166,11 @@ def delete_account(
 def _normalize_avatar(content: bytes) -> bytes:
     try:
         with Image.open(BytesIO(content)) as source:
+            if source.format not in {"JPEG", "PNG", "WEBP"} or source.width * source.height > 20_000_000:
+                raise ValueError("Image format or dimensions not supported")
             source.verify()
         with Image.open(BytesIO(content)) as source:
+            source.seek(0)
             image = ImageOps.exif_transpose(source)
             image = image.convert("RGB")
             width, height = image.size

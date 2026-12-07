@@ -74,11 +74,11 @@ def create_session(connection, user_id: int) -> str:
 def session_cookie_secure(request: Request) -> bool:
     """Use HTTPS in production, with an explicit deployment override."""
 
+    if os.getenv("ENVIRONMENT", "development").strip().lower() in {"production", "prod"}:
+        return True
     override = os.getenv("SESSION_COOKIE_SECURE")
     if override is not None and override.strip():
         return override.strip().lower() in {"1", "true", "yes", "on"}
-    if os.getenv("ENVIRONMENT", "development").strip().lower() == "production":
-        return True
     return request.url.scheme == "https"
 
 

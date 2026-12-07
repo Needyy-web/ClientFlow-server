@@ -14,6 +14,28 @@ from schemas.organizations import (
 router = APIRouter(prefix="/organizations", tags=["Organizations"])
 
 
+def _lock_owned_organization(connection, organization_id, user):
+    if organization_id != user["organization_id"]:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    organization = connection.execute(
+        text(
+            "SELECT id, deletion_requested_at FROM organizations "
+            "WHERE id = :id FOR UPDATE"
+        ),
+        {"id": organization_id},
+    ).mappings().one_or_none()
+    if organization is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    owner_id = connection.execute(
+        text("SELECT id FROM users WHERE organization_id = :id AND role = 'Owner'"),
+        {"id": organization_id},
+    ).scalar_one_or_none()
+    if owner_id != user["id"]:
+        raise HTTPException(status_code=403, detail="Not allowed")
+    return organization
+
+
+
 @router.post("", status_code=201)
 def create_organization(
     organization: OrganizationCreate,
@@ -90,6 +112,7 @@ def patched_organization(
     user=Depends(require_owner),
 ):
     with engine.begin() as connection:
+        _lock_owned_organization(connection, organization_id, user)
         query = text(
             "UPDATE organizations "
             "SET name = :name "
@@ -126,20 +149,8 @@ def transfer_ownership(
     remains even if two transfers are submitted concurrently.
     """
 
-    if organization_id != user["organization_id"]:
-        raise HTTPException(status_code=404, detail="Organization not found")
-
     with engine.begin() as connection:
-        organization = connection.execute(
-            text(
-                "SELECT id, deletion_requested_at FROM organizations "
-                "WHERE id = :organization_id FOR UPDATE"
-            ),
-            {"organization_id": organization_id},
-        ).mappings().one_or_none()
-
-        if organization is None:
-            raise HTTPException(status_code=404, detail="Organization not found")
+        organization = _lock_owned_organization(connection, organization_id, user)
 
         if organization["deletion_requested_at"] is not None:
             raise HTTPException(
@@ -180,22 +191,22 @@ def transfer_ownership(
 
         connection.execute(
             text(
-                "UPDATE users SET role = 'Owner' "
-                "WHERE id = :user_id AND organization_id = :organization_id"
-            ),
-            {
-                "user_id": target["id"],
-                "organization_id": organization_id,
-            },
-        )
-        connection.execute(
-            text(
                 "UPDATE users SET role = :role "
                 "WHERE id = :user_id AND organization_id = :organization_id"
             ),
             {
                 "role": payload.previous_owner_role,
                 "user_id": user["id"],
+                "organization_id": organization_id,
+            },
+        )
+        connection.execute(
+            text(
+                "UPDATE users SET role = 'Owner' "
+                "WHERE id = :user_id AND organization_id = :organization_id"
+            ),
+            {
+                "user_id": target["id"],
                 "organization_id": organization_id,
             },
         )
@@ -214,10 +225,8 @@ def request_organization_deletion(
 ):
     """Schedule organization deletion after a 30-day grace period."""
 
-    if organization_id != user["organization_id"]:
-        raise HTTPException(status_code=404, detail="Organization not found")
-
     with engine.begin() as connection:
+        _lock_owned_organization(connection, organization_id, user)
         row = connection.execute(
             text(
                 "UPDATE organizations "
@@ -239,10 +248,8 @@ def cancel_organization_deletion(
     organization_id: int,
     user=Depends(require_owner),
 ):
-    if organization_id != user["organization_id"]:
-        raise HTTPException(status_code=404, detail="Organization not found")
-
     with engine.begin() as connection:
+        _lock_owned_organization(connection, organization_id, user)
         row = connection.execute(
             text(
                 "UPDATE organizations "

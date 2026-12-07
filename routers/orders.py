@@ -1,10 +1,12 @@
 """Order endpoints, including archived-order filtering."""
 
 from fastapi import APIRouter, Depends, HTTPException
+from psycopg.errors import ForeignKeyViolation
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from database import engine
-from dependencies import require_organization
+from dependencies import require_admin, require_organization
 from notifications_service import deliver_notification_email, queue_order_assigned
 from schemas.orders import OrderCreate, OrderUpdate
 
@@ -88,7 +90,7 @@ def create_order(order: OrderCreate, user=Depends(require_organization)):
         check_query = text(
             "SELECT id FROM client_companies "
             "WHERE id = :client_company_id "
-            "AND organization_id = :organization_id"
+            "AND organization_id = :organization_id FOR KEY SHARE"
         )
 
         check_result = connection.execute(
@@ -109,7 +111,7 @@ def create_order(order: OrderCreate, user=Depends(require_organization)):
                 "SELECT users.id, users.organization_id "
                 "FROM users "
                 "WHERE users.id = :id "
-                "AND users.organization_id = :organization_id "
+                "AND users.organization_id = :organization_id FOR SHARE"
             )
             check_assignee_result = connection.execute(
                 check_assignee_query,
@@ -186,7 +188,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organiz
                 "SELECT id "
                 "FROM client_companies "
                 "WHERE id = :client_company_id "
-                "AND organization_id = :organization_id "
+                "AND organization_id = :organization_id FOR KEY SHARE"
             )
 
             result = connection.execute(
@@ -210,7 +212,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organiz
                 "SELECT id "
                 "FROM users "
                 "WHERE id = :assignee_id "
-                "AND organization_id = :organization_id "
+                "AND organization_id = :organization_id FOR SHARE"
             )
 
             result = connection.execute(
@@ -236,7 +238,7 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organiz
                     "SELECT 1 FROM client_companies "
                     "WHERE client_companies.id = orders.client_company_id "
                     "AND client_companies.organization_id = :organization_id"
-                    ")"
+                    ") FOR UPDATE"
                 ),
                 {
                     "id": order_id,
@@ -297,30 +299,31 @@ def patch_order(order_id: int, update: OrderUpdate, user=Depends(require_organiz
 
 
 @router.delete("/{order_id}")
-def delete_order(order_id: int, user=Depends(require_organization)):
-    with engine.begin() as connection:
-        query = text(
-            "DELETE FROM orders "
-            "WHERE orders.id = :id "
-            "AND EXISTS ("
-            "SELECT 1 FROM client_companies "
-            "WHERE client_companies.id = orders.client_company_id "
-            "AND client_companies.organization_id = :organization_id"
-            ") "
-            "RETURNING id, title, description, status, is_archived"
-        )
-
-        result = connection.execute(
-            query,
-            {
-                "id": order_id,
-                "organization_id": user["organization_id"],
-            },
-        )
-
-        deleted_order = result.mappings().one_or_none()
-
-        if deleted_order is None:
-            raise HTTPException(status_code=404, detail="Order not found")
-
-        return dict(deleted_order)
+def delete_order(order_id: int, user=Depends(require_admin)):
+    try:
+        with engine.begin() as connection:
+            order = connection.execute(
+                text(
+                    "SELECT o.id, o.is_archived FROM orders o "
+                    "JOIN client_companies c ON c.id = o.client_company_id "
+                    "WHERE o.id = :id AND c.organization_id = :organization_id "
+                    "FOR UPDATE OF o"
+                ),
+                {"id": order_id, "organization_id": user["organization_id"]},
+            ).mappings().one_or_none()
+            if order is None:
+                raise HTTPException(status_code=404, detail="Order not found")
+            if not order["is_archived"]:
+                raise HTTPException(status_code=409, detail="Archive the order before deleting it")
+            deleted = connection.execute(
+                text(
+                    "DELETE FROM orders WHERE id = :id "
+                    "RETURNING id, title, description, status, is_archived"
+                ),
+                {"id": order_id},
+            ).mappings().one()
+            return dict(deleted)
+    except IntegrityError as exc:
+        if isinstance(exc.orig, ForeignKeyViolation):
+            raise HTTPException(status_code=409, detail="Order has linked records") from None
+        raise

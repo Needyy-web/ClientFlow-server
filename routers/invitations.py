@@ -354,9 +354,9 @@ def accept_invitation(
             insert_user = text(
                 "INSERT INTO users "
                 "(name, email, password_hash, organization_id, role, "
-                "email_verified_at, organization_joined_at) "
+                "email_verified_at, organization_joined_at, language) "
                 "VALUES (:name, :email, :password_hash, :organization_id, "
-                "'Employee', NOW(), NOW()) "
+                "'Employee', NOW(), NOW(), :language) "
                 "RETURNING id, name, email, role"
             )
             result = connection.execute(
@@ -365,6 +365,7 @@ def accept_invitation(
                     "name": payload.name,
                     "email": email,
                     "password_hash": hash_password(payload.password),
+                    "language": payload.language,
                     "organization_id": invitation["organization_id"],
                 },
             )

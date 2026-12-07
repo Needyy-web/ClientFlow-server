@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ def send_email(*, to: str, subject: str, text: str) -> None:
                 str(settings["host"]),
                 int(settings["port"]),
                 timeout=15,
+                context=ssl.create_default_context(),
             ) as client:
                 if settings["user"]:
                     client.login(str(settings["user"]), str(settings["password"]))
@@ -82,10 +84,10 @@ def send_email(*, to: str, subject: str, text: str) -> None:
                 timeout=15,
             ) as client:
                 if settings["use_tls"]:
-                    client.starttls()
+                    client.starttls(context=ssl.create_default_context())
                 if settings["user"]:
                     client.login(str(settings["user"]), str(settings["password"]))
                 client.send_message(message)
     except (OSError, smtplib.SMTPException) as exc:
-        logger.exception("SMTP delivery failed")
-        raise MailDeliveryError("SMTP delivery failed") from exc
+        logger.error("SMTP delivery failed (%s)", type(exc).__name__)
+        raise MailDeliveryError("SMTP delivery failed") from None

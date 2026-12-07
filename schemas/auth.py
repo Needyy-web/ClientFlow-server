@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
@@ -7,6 +9,7 @@ class LoginRequest(BaseModel):
 
 
 class RegisterRequest(BaseModel):
+    language: Literal["ru", "en"] = "ru"
     name: str = Field(min_length=1, max_length=255)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
@@ -32,6 +35,7 @@ class RegisterResend(BaseModel):
 
 
 class RegisterConfirm(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
     token: str = Field(min_length=16, max_length=255)
 
 

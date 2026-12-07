@@ -84,14 +84,14 @@ def test_registration_verification_and_single_use(client, monkeypatch):
     assert login.status_code == 403
 
     token = token_from_email(sent[0]["text"])
-    confirmed = client.post("/auth/register/confirm", json={"token": token})
+    confirmed = client.post("/auth/register/confirm", json={"token": token, "password": "Password123!"})
     assert confirmed.status_code == 200
 
     me = client.get("/auth/me")
     assert me.status_code == 200
     assert me.json()["email_verified_at"] is not None
 
-    reused = client.post("/auth/register/confirm", json={"token": token})
+    reused = client.post("/auth/register/confirm", json={"token": token, "password": "Password123!"})
     assert reused.status_code == 400
 
 
@@ -107,7 +107,7 @@ def test_duplicate_registration_does_not_create_second_user(client, monkeypatch)
     assert client.post("/auth/register", json=payload).status_code == 202
     token = token_from_email(sent[0]["text"])
     assert (
-        client.post("/auth/register/confirm", json={"token": token}).status_code
+        client.post("/auth/register/confirm", json={"token": token, "password": "Password123!"}).status_code
         == 200
     )
 
@@ -153,14 +153,14 @@ def test_resend_only_for_unverified_user(client, monkeypatch):
     assert (
         client.post(
             "/auth/register/confirm",
-            json={"token": first_token},
+            json={"token": first_token, "password": "Password123!"},
         ).status_code
         == 400
     )
     assert (
         client.post(
             "/auth/register/confirm",
-            json={"token": second_token},
+            json={"token": second_token, "password": "Password123!"},
         ).status_code
         == 200
     )

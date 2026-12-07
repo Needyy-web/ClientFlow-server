@@ -5,9 +5,17 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from database import engine
+from mailer import is_development
 
 from organization_cleanup import (
     CLEANUP_INTERVAL_SECONDS,
@@ -45,6 +53,7 @@ async def _cleanup_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    validate_production_settings()
     # Remove overdue workspaces as soon as the API starts, then every 6 hours.
     try:
         await asyncio.to_thread(purge_expired_organizations)
@@ -84,20 +93,29 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-SENSITIVE_PATH_PREFIXES = (
-    "/auth",
-    "/invitations",
-    "/users",
-    "/organizations",
-    "/orders",
-    "/client_companies",
-)
+def validate_production_settings() -> None:
+    if is_development():
+        return
+    required = (
+        "DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD", "FRONTEND_ORIGINS",
+        "FRONTEND_URL", "SMTP_HOST", "SMTP_FROM",
+    )
+    missing = [key for key in required if not os.getenv(key, "").strip()]
+    if missing:
+        raise RuntimeError(f"Missing production settings: {', '.join(missing)}")
+    frontend = os.environ["FRONTEND_URL"].rstrip("/")
+    for origin in [*origins, frontend]:
+        url = urlsplit(origin)
+        if url.scheme != "https" or not url.hostname or url.username or url.password or url.path or url.query or url.fragment:
+            raise RuntimeError("Production frontend origins must be HTTPS origins without paths")
+    if frontend not in origins:
+        raise RuntimeError("FRONTEND_URL must be listed in FRONTEND_ORIGINS")
 
 
-class InvitationTokenFilter(logging.Filter):
-    """Keep invitation tokens out of access logs."""
+class SensitiveAccessLogFilter(logging.Filter):
+    """Exclude query parameters and bearer links from access logs."""
 
-    _token_path = re.compile(r"(/invitations/)([^/\s?]+)")
+    _token_path = re.compile(r"(/(?:invitations|register|verify-email|reset-password|confirm-email)/)[^/\s?]+")
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
@@ -111,17 +129,24 @@ class InvitationTokenFilter(logging.Filter):
 
     @classmethod
     def _redact(cls, value):
-        if not isinstance(value, str):
+        if not isinstance(value, str) or not value.startswith("/"):
             return value
-        return cls._token_path.sub(r"\1[redacted]", value)
+        return cls._token_path.sub(r"\1[redacted]", value.partition("?")[0])
 
 
-logging.getLogger("uvicorn.access").addFilter(InvitationTokenFilter())
+logging.getLogger("uvicorn.access").addFilter(SensitiveAccessLogFilter())
 
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
+    origin = request.headers.get("origin")
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+        (origin is not None and origin not in origins)
+        or (origin is None and request.headers.get("sec-fetch-site") == "cross-site")
+    ):
+        response = JSONResponse({"detail": "Origin is not allowed"}, status_code=403)
+    else:
+        response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault(
@@ -134,15 +159,33 @@ async def add_security_headers(request: Request, call_next):
         "camera=(), microphone=(), geolocation=()",
     )
 
-    response.headers.setdefault(
-        "Strict-Transport-Security",
-        "max-age=31536000; includeSubDomains",
-    )
+    if not is_development() or request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
 
-    if request.url.path.startswith(SENSITIVE_PATH_PREFIXES):
-        response.headers.setdefault("Cache-Control", "no-store")
+    if request.url.path != "/":
+        response.headers["Cache-Control"] = "private, no-store"
 
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_: Request, exc: RequestValidationError):
+    # Keep Pydantic input and context out of replies, especially for passwords.
+    details = [
+        {"loc": error["loc"], "type": error["type"], "msg": error["msg"]}
+        for error in exc.errors()
+    ]
+    return JSONResponse({"detail": details}, status_code=422)
+
+
+@app.get("/health/ready")
+def readiness():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1 FROM notifications LIMIT 1"))
+    except SQLAlchemyError:
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return {"status": "ready"}
 
 
 @app.get("/")

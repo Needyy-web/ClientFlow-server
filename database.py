@@ -9,7 +9,7 @@ load_dotenv()
 user = os.getenv("DB_USER")
 password = os.getenv("DB_PASSWORD")
 host = os.getenv("DB_HOST")
-port = os.getenv("DB_PORT")
+port = os.getenv("DB_PORT", "5432")
 name = os.getenv("DB_NAME")
 
 database_url = URL.create(
@@ -21,4 +21,4 @@ database_url = URL.create(
     database=name,
 )
 
-engine = create_engine(database_url)
+engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
